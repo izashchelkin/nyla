@@ -1,0 +1,28 @@
+--- a/search-helpers/meson.build
++++ b/search-helpers/meson.build
+@@ -1,14 +1,16 @@
+-libgsf = dependency('libgsf-1', required: true)
++libgsf = dependency('libgsf-1', required: false)
+ 
+-mso_to_txt_sources = [
+-  'nemo-mso-to-txt.c'
+-]
++if libgsf.found()
++  mso_to_txt_sources = [
++    'nemo-mso-to-txt.c'
++  ]
+ 
+-mso_to_txt = executable('nemo-mso-to-txt',
+-  mso_to_txt_sources,
+-  dependencies: [libgsf, gio, glib],
+-  install: true
+-)
++  mso_to_txt = executable('nemo-mso-to-txt',
++    mso_to_txt_sources,
++    dependencies: [libgsf, gio, glib],
++    install: true
++  )
++endif
+ 
+ ppt_to_txt_sources = [
+   'nemo-ppt-to-txt.c'

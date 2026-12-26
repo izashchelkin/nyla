@@ -1,0 +1,277 @@
+From 88a046d8875115ea9d7cf4e825add6809e8f3739 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Olivier=20De=20Canni=C3=A8re?= <olivier.decanniere@qt.io>
+Date: Tue, 27 Oct 2026 13:26:02 +0100
+Subject: [PATCH] QtQml: Fix enum key shadowing
+
+The first time we perform an enum lookup on a type, we call initEnums to
+ensure we collect and cache all available enums and their keys. There,
+we call insertEnumsFromPropertyCache which inserts enums found on meta
+objects for the type and then also walks the property cache hierarchy to
+collect enums on base QML types.
+
+This works fine except when performing unqualified lookups. In that
+case, the lookup by key name is done on a single QStringHash holding a
+mapping from all keys to their value.
+
+The problem is in how that Hash is populated. Firstly, Cpp types are
+walked after QML types. And, secondly, QML types are walked from most
+derived to least derived. This way, each time an enum key is found, it
+is added to the hash and potentially overrides the values found
+previously in shadowing enums. This can lead to the wrong value being
+returned when performing unqualified lookups to shadowing keys.
+
+To fix this, walk Cpp types before QML types, and walk QML types in
+deriving order.
+
+The reproducer in the linked issue performed lookups to entries such as
+TopLeft on a type having access to two enums providing those keys in its
+hierarchy: QQuickItem::TransformOrigin and Selectionhandle::Position.
+
+  enum TransformOrigin {
+      TopLeft,    Top,    TopRight,
+      Left,       Center, Right,
+      BottomLeft, Bottom, BottomRight
+  };
+
+  enum Position {
+      TopLeft,    Top,    TopRight,
+      Left,               Right,
+      BottomLeft, Bottom, BottomRight,
+      NPositions
+  }
+
+Only the keys pointing to edges were ever queried. Since Position does
+not contain a Center key, the keys starting from Right have different
+values on the two enums.
+
+Because of the lookup issue described above, the wrong values were
+returned for those keys. This still doesn't cause any issues in most
+cases as the descrepancy happens identically in all places performing
+the lookup.
+
+Because the issue does not affect AOT compiled bindings, only when an
+enum lookup is performed in two bindings expecting the same value but
+being compiled differently do problems appear on the reproducer. These
+cause a mismatch in which handle was considered selected, leading to an
+assert in debug and incorrect handle behavior in release..
+
+Fixes: QTBUG-151790
+Change-Id: I30b85b1d270b4e3170f401e268c4703d48d6a608
+Reviewed-by: Fabian Kosmale <fabian.kosmale@qt.io>
+(cherry picked from commit ec1598f85e9e2b17500fd37e7a5632eac62a429d)
+Reviewed-by: Qt Cherry-pick Bot <cherrypick_bot@qt-project.org>
+---
+ src/qml/qml/qqmltype.cpp                      | 13 +++++--
+ .../qml/qmlcppcodegen/data/CMakeLists.txt     |  5 +++
+ .../data/EnumShadowingMixedDerived.qml        |  7 ++++
+ .../data/EnumShadowingQmlBase.qml             |  7 ++++
+ .../data/EnumShadowingQmlDerived.qml          |  7 ++++
+ .../qmlcppcodegen/data/EnumShadowingUser.qml  | 18 +++++++++
+ .../qml/qmlcppcodegen/data/enumShadowing.h    | 37 +++++++++++++++++++
+ .../qml/qmlcppcodegen/tst_qmlcppcodegen.cpp   | 19 ++++++++++
+ 8 files changed, 109 insertions(+), 4 deletions(-)
+ create mode 100644 tests/auto/qml/qmlcppcodegen/data/EnumShadowingMixedDerived.qml
+ create mode 100644 tests/auto/qml/qmlcppcodegen/data/EnumShadowingQmlBase.qml
+ create mode 100644 tests/auto/qml/qmlcppcodegen/data/EnumShadowingQmlDerived.qml
+ create mode 100644 tests/auto/qml/qmlcppcodegen/data/EnumShadowingUser.qml
+ create mode 100644 tests/auto/qml/qmlcppcodegen/data/enumShadowing.h
+
+diff --git a/src/qml/qml/qqmltype.cpp b/src/qml/qml/qqmltype.cpp
+index 2adc270672f..1c4d4807fdd 100644
+--- a/src/qml/qml/qqmltype.cpp
++++ b/src/qml/qml/qqmltype.cpp
+@@ -424,11 +424,17 @@ void QQmlTypePrivate::insertEnumsFromPropertyCache(
+         Enums *enums, const QQmlPropertyCache::ConstPtr &cache) const
+ {
+     const QMetaObject *cppMetaObject = cache->firstCppMetaObject();
++    insertEnums(enums, cppMetaObject);
+ 
+-    for (const QQmlPropertyCache *currentCache = cache.data();
+-         currentCache && currentCache->metaObject() != cppMetaObject;
+-         currentCache = currentCache->parent().data()) {
++    QVarLengthArray<const QQmlPropertyCache *, 8> caches;
++    for (const QQmlPropertyCache *c = cache.data(); c && c->metaObject() != cppMetaObject;
++         c = c->parent().data()) {
++        caches.append(c);
++    }
+ 
++    // Iterate in reverse so more derived enum keys override base ones
++    for (auto it = caches.crbegin(); it != caches.crend(); ++it) {
++        const QQmlPropertyCache *currentCache = *it;
+         int count = currentCache->ownEnumCount();
+         for (int ii = 0; ii < count; ++ii) {
+             QStringHash<int> *scoped = new QStringHash<int>();
+@@ -443,7 +449,6 @@ void QQmlTypePrivate::insertEnumsFromPropertyCache(
+             enums->scopedEnumIndex.insert(enumData->name, enums->scopedEnums.size()-1);
+         }
+     }
+-    insertEnums(enums, cppMetaObject);
+ }
+ 
+ void QQmlTypePrivate::setName(const QString &uri, const QString &element)
+diff --git a/tests/auto/qml/qmlcppcodegen/data/CMakeLists.txt b/tests/auto/qml/qmlcppcodegen/data/CMakeLists.txt
+index b12da696452..17f9c24f79b 100644
+--- a/tests/auto/qml/qmlcppcodegen/data/CMakeLists.txt
++++ b/tests/auto/qml/qmlcppcodegen/data/CMakeLists.txt
+@@ -20,6 +20,7 @@ set(cpp_sources
+     dynamicmeta.h
+     enumproblems.h
+     enumProperty.h
++    enumShadowing.h
+     getOptionalLookup.h
+     gadgetwithenum.h
+     invisible.h
+@@ -76,6 +77,10 @@ set(qml_files
+     Dummy2.qml
+     EditConstraint.qml
+     Enums.qml
++    EnumShadowingUser.qml
++    EnumShadowingMixedDerived.qml
++    EnumShadowingQmlBase.qml
++    EnumShadowingQmlDerived.qml
+     FinalProperty.qml
+     Foozle.qml
+     GetOptionalLookupNonVoidableBase.qml
+diff --git a/tests/auto/qml/qmlcppcodegen/data/EnumShadowingMixedDerived.qml b/tests/auto/qml/qmlcppcodegen/data/EnumShadowingMixedDerived.qml
+new file mode 100644
+index 00000000000..8e333383378
+--- /dev/null
++++ b/tests/auto/qml/qmlcppcodegen/data/EnumShadowingMixedDerived.qml
+@@ -0,0 +1,7 @@
++pragma Strict
++
++import TestTypes
++
++EnumShadowingMixedBase {
++    enum DerivedEnum { K = 2 }
++}
+diff --git a/tests/auto/qml/qmlcppcodegen/data/EnumShadowingQmlBase.qml b/tests/auto/qml/qmlcppcodegen/data/EnumShadowingQmlBase.qml
+new file mode 100644
+index 00000000000..3348ddcd6ac
+--- /dev/null
++++ b/tests/auto/qml/qmlcppcodegen/data/EnumShadowingQmlBase.qml
+@@ -0,0 +1,7 @@
++pragma Strict
++
++import QtQml
++
++QtObject {
++    enum BaseEnum { K = 1 }
++}
+diff --git a/tests/auto/qml/qmlcppcodegen/data/EnumShadowingQmlDerived.qml b/tests/auto/qml/qmlcppcodegen/data/EnumShadowingQmlDerived.qml
+new file mode 100644
+index 00000000000..dcc3200dcf7
+--- /dev/null
++++ b/tests/auto/qml/qmlcppcodegen/data/EnumShadowingQmlDerived.qml
+@@ -0,0 +1,7 @@
++pragma Strict
++
++import TestTypes
++
++EnumShadowingQmlBase {
++    enum DerivedEnum { K = 2 }
++}
+diff --git a/tests/auto/qml/qmlcppcodegen/data/EnumShadowingUser.qml b/tests/auto/qml/qmlcppcodegen/data/EnumShadowingUser.qml
+new file mode 100644
+index 00000000000..f9c15b836e1
+--- /dev/null
++++ b/tests/auto/qml/qmlcppcodegen/data/EnumShadowingUser.qml
+@@ -0,0 +1,18 @@
++pragma Strict
++
++import QtQuick
++import TestTypes
++
++Item  {
++    property QtObject mixedDerived: EnumShadowingMixedDerived {
++        property int i: EnumShadowingMixedDerived.K
++    }
++
++    property QtObject cppDerived:EnumShadowingCppDerived {
++        property int i: EnumShadowingCppDerived.K
++    }
++
++    property QtObject qmlDerived:EnumShadowingQmlDerived {
++        property int i: EnumShadowingQmlDerived.K
++    }
++}
+diff --git a/tests/auto/qml/qmlcppcodegen/data/enumShadowing.h b/tests/auto/qml/qmlcppcodegen/data/enumShadowing.h
+new file mode 100644
+index 00000000000..1823f9c5020
+--- /dev/null
++++ b/tests/auto/qml/qmlcppcodegen/data/enumShadowing.h
+@@ -0,0 +1,37 @@
++#ifndef ENUMSHADOWING_H
++#define ENUMSHADOWING_H
++
++#include <QObject>
++#include <QtQml>
++
++class EnumShadowingMixedBase : public QObject
++{
++    Q_OBJECT
++    QML_ELEMENT
++
++public:
++    enum BaseEnum { K = 1 };
++    Q_ENUM(BaseEnum)
++};
++
++class EnumShadowingCppBase : public QObject
++{
++    Q_OBJECT
++    QML_ELEMENT
++
++public:
++    enum BaseEnum { K = 1 };
++    Q_ENUM(BaseEnum)
++};
++
++class EnumShadowingCppDerived : public EnumShadowingCppBase
++{
++    Q_OBJECT
++    QML_ELEMENT
++
++public:
++    enum DerivedEnum { K = 2 };
++    Q_ENUM(DerivedEnum)
++};
++
++#endif // ENUMSHADOWING_H
+diff --git a/tests/auto/qml/qmlcppcodegen/tst_qmlcppcodegen.cpp b/tests/auto/qml/qmlcppcodegen/tst_qmlcppcodegen.cpp
+index 622b1e7a182..51d4952fb4f 100644
+--- a/tests/auto/qml/qmlcppcodegen/tst_qmlcppcodegen.cpp
++++ b/tests/auto/qml/qmlcppcodegen/tst_qmlcppcodegen.cpp
+@@ -136,6 +136,7 @@ private slots:
+     void enumMarkedAsFlag();
+     void enumProblems();
+     void enumScope();
++    void enumShadowing();
+     void enums();
+     void enforceSignature();
+     void enumsInOtherObject();
+@@ -2344,6 +2345,24 @@ void tst_QmlCppCodegen::enumScope()
+     QCOMPARE(object->property("flow").toInt(), 1);
+ }
+ 
++void tst_QmlCppCodegen::enumShadowing()
++{
++    QQmlEngine engine;
++    QQmlComponent component(&engine, QUrl(u"qrc:/qt/qml/TestTypes/EnumShadowingUser.qml"_s));
++    QVERIFY2(!component.isError(), component.errorString().toUtf8());
++    std::unique_ptr<QObject> object(component.create());
++    QVERIFY(object);
++
++    for (const char *propName : { "mixedDerived", "cppDerived", "qmlDerived" }) {
++        const QObject *derived = object->property(propName).value<QObject *>();
++        QVERIFY(derived);
++        bool ok;
++        int value = derived->property("i").toInt(&ok);
++        QVERIFY(ok);
++        QCOMPARE(value, 2);
++    }
++}
++
+ void tst_QmlCppCodegen::enums()
+ {
+     QQmlEngine engine;

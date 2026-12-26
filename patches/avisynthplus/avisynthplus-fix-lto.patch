@@ -1,0 +1,40 @@
+diff --git a/avs_core/filters/overlay/intel/blend_common_sse.cpp b/avs_core/filters/overlay/intel/blend_common_sse.cpp
+index 01b07b1aa..eaa9eb4d1 100644
+--- a/avs_core/filters/overlay/intel/blend_common_sse.cpp
++++ b/avs_core/filters/overlay/intel/blend_common_sse.cpp
+@@ -577,6 +577,9 @@ template void do_fill_chroma_row_sse41<uint16_t, true> (std::vector<uint16_t>&,
+ template void do_fill_chroma_row_sse41<uint16_t, false>(std::vector<uint16_t>&, const uint16_t*, int, int, MaskMode, int, int, MagicDiv);
+ 
+ template<bool full_opacity>
++#if defined(GCC) || defined(CLANG)
++__attribute__((__target__("sse4.1")))
++#endif
+ void do_fill_chroma_row_float_sse41(
+   std::vector<float>& buf, const float* luma_row,
+   int luma_pitch_pixels, int chroma_w, MaskMode mode,
+diff --git a/avs_core/filters/overlay/intel/masked_rowprep_avx2.cpp b/avs_core/filters/overlay/intel/masked_rowprep_avx2.cpp
+index c8d46682c..c1b9a63fb 100644
+--- a/avs_core/filters/overlay/intel/masked_rowprep_avx2.cpp
++++ b/avs_core/filters/overlay/intel/masked_rowprep_avx2.cpp
+@@ -963,7 +963,7 @@ template<MaskMode maskMode, bool full_opacity>
+ #if defined(GCC) || defined(CLANG)
+ __attribute__((__target__("avx2")))
+ #endif
+-AVS_FORCEINLINE const float* prepare_effective_mask_for_row_float_avx2(
++const float* prepare_effective_mask_for_row_float_avx2(
+   const float* maskp,
+   int mask_pitch,
+   int width,
+diff --git a/avs_core/filters/overlay/intel/masked_rowprep_sse41.cpp b/avs_core/filters/overlay/intel/masked_rowprep_sse41.cpp
+index d7cdaa3d4..4624dc086 100644
+--- a/avs_core/filters/overlay/intel/masked_rowprep_sse41.cpp
++++ b/avs_core/filters/overlay/intel/masked_rowprep_sse41.cpp
+@@ -898,7 +898,7 @@ template<MaskMode maskMode, bool full_opacity>
+ #if defined(GCC) || defined(CLANG)
+ __attribute__((__target__("sse4.1")))
+ #endif
+-AVS_FORCEINLINE const float* prepare_effective_mask_for_row_float_sse41(
++const float* prepare_effective_mask_for_row_float_sse41(
+   const float* maskp,
+   int mask_pitch,
+   int width,

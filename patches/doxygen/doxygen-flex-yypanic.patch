@@ -1,0 +1,13 @@
+--- a/src/doxygen_lex.h
++++ b/src/doxygen_lex.h
+@@ -16,6 +16,10 @@
+ #ifndef DOXYGEN_LEX_H
+ #define DOXYGEN_LEX_H
+ 
++#if YY_FLEX_MAJOR_VERSION == 2 && YY_FLEX_MINOR_VERSION == 6 && YY_FLEX_SUBMINOR_VERSION >= 10
++#define yy_fatal_error yypanic
++#endif
++
+ #ifndef LEX_NO_REENTRANT
+ #ifndef LEX_NO_INPUT_FILENAME
+ #define YY_FATAL_ERROR(msg)                                          \

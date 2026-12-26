@@ -1,0 +1,10 @@
+static void
+FrameMetricsOpen()
+{
+}
+
+static void
+FrameMetricsRecord(uint64_t Start, uint64_t WorkStart, uint64_t SubmitStart, uint64_t Wake, uint64_t Wait, uint64_t Deadline,
+                   uint32_t Paint, bool Reused, bool Deferred)
+{
+}

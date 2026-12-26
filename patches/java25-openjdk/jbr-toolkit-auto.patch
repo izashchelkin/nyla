@@ -1,0 +1,11 @@
+--- a/src/java.base/unix/native/libjli/java_md.c
++++ b/src/java.base/unix/native/libjli/java_md.c
+@@ -144,7 +144,7 @@
+     TK_WAYLAND = 2
+ } awt_toolkit;
+ 
+-static awt_toolkit _awt_toolkit = TK_X11;
++static awt_toolkit _awt_toolkit = TK_UNKNOWN;
+ 
+ /*
+  * execname accessor from other parts of platform dependent logic

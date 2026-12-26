@@ -1,0 +1,10 @@
+--- a/gcc/gengtype-lex.l
++++ b/gcc/gengtype-lex.l
+@@ -21,6 +21,7 @@
+ %option noinput
+ 
+ %{
++#undef yybegin
+ #include "gengtype.h"
+ 
+ #define YY_DECL int yylex (const char **yylval)

@@ -1,0 +1,31 @@
+#define INCLUDE_TIMES
+#define INCLUDE_WAYLAND_WIRE
+#define INCLUDE_LIBINPUT
+#define INCLUDE_XKBCOMMON
+#define INCLUDE_DRM
+#define INCLUDE_UI
+#define INCLUDE_FONTS
+#define INCLUDE_METRICS
+#define INCLUDE_GBM
+#define INCLUDE_PROCESS
+#include "commons/includer.cc"
+
+#include "protocol.cc"
+#include "structs.cc"
+#include "statics.cc"
+#include "io_uring.cc"
+#include "wayland.cc"
+#include "layout.cc"
+#include "backbuffer.cc"
+#include "screen_share.cc"
+#include "windows.cc"
+#include "menu.cc"
+#include "input.cc"
+#include "connection.cc"
+#include "kms.cc"
+#include "bar.cc"
+#include "draw.cc"
+#include "loop.cc"
+#include "session.cc"
+
+#include "commons/includer.cc"
