@@ -1,0 +1,19 @@
+--- a/src/nvidia-modeset/src/nvkms-modeset.c
++++ b/src/nvidia-modeset/src/nvkms-modeset.c
+@@ -3286,9 +3286,15 @@
+ 
+     /*
+      * If nothing changed about this head's configuration, then there
+-     * is nothing to do.
++     * is nothing to do except re-enabling the RG semaphore vblank interrupt, which
++     * DisableVBlankRgSemaphoreInterruptsForModeset() disabled on all heads.
+      */
+     if (!pProposedApiHead->changed) {
++        if (proposedPrimaryHead != NV_INVALID_HEAD) {
++            EnableVBlankRgSemaphoreInterruptOneApiHead(pDispEvo, apiHead,
++                                                       proposedPrimaryHead,
++                                                       updateState);
++        }
+         return;
+     }
+ 

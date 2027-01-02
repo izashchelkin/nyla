@@ -1,0 +1,11 @@
+--- a/connect.c
++++ b/connect.c
+@@ -1151,6 +1151,8 @@
+ 		path = host - 2; /* include the leading "//" */
+ 	else if (scheme == URL_SCHEME_FILE && has_dos_drive_prefix(end))
+ 		path = end; /* "file://$(pwd)" may be "file://C:/projects/repo" */
++	else if (scheme == URL_SCHEME_FILE && *end == '/' && has_dos_drive_prefix(end + 1))
++		path = end + 1;
+ 	else
+ 		path = strchr(end, separator);
+

@@ -1,0 +1,1413 @@
+--- a/qrenderdoc/3rdparty/flowlayout/FlowLayout.cpp
++++ b/qrenderdoc/3rdparty/flowlayout/FlowLayout.cpp
+@@ -115,7 +115,7 @@
+ 
+ Qt::Orientations FlowLayout::expandingDirections() const
+ {
+-    return 0;
++    return Qt::Orientations();
+ }
+ 
+ bool FlowLayout::hasHeightForWidth() const
+@@ -160,7 +160,7 @@
+     foreach (item, itemList)
+         size = size.expandedTo(item->minimumSize());
+ 
+-    size += QSize(2*margin(), 2*margin());
++    size += QSize(contentsMargins().left() + contentsMargins().right(), contentsMargins().top() + contentsMargins().bottom());
+ 
+     if(!m_prevRect.isEmpty())
+     {
+--- a/qrenderdoc/3rdparty/scintilla/qt/ScintillaEditBase/PlatQt.cpp
++++ b/qrenderdoc/3rdparty/scintilla/qt/ScintillaEditBase/PlatQt.cpp
+@@ -29,7 +29,7 @@
+ #include <QListWidget>
+ #include <QVarLengthArray>
+ #include <QScrollBar>
+-#include <QDesktopWidget>
++#include <QScreen>
+ #include <QTextLayout>
+ #include <QTextLine>
+ #include <QLibrary>
+@@ -330,7 +330,7 @@
+ {
+ 	PenColour(fore);
+ 	BrushColour(back);
+-	GetPainter()->drawRoundRect(QRectFFromPRect(rc));
++	GetPainter()->drawRoundedRect(QRectFFromPRect(rc), 25, 25, Qt::RelativeSize);
+ }
+ 
+ void SurfaceImpl::AlphaRectangle(PRectangle rc,
+@@ -510,13 +510,13 @@
+ 	QFontMetricsF metrics(*FontPointer(font), device);
+ 	SetCodec(font);
+ 	QString string = codec->toUnicode(s, len);
+-	return metrics.width(string);
++	return metrics.horizontalAdvance(string);
+ }
+ 
+ XYPOSITION SurfaceImpl::WidthChar(Font &font, char ch)
+ {
+ 	QFontMetricsF metrics(*FontPointer(font), device);
+-	return metrics.width(QChar::fromLatin1(ch));
++	return metrics.horizontalAdvance(QChar::fromLatin1(ch));
+ }
+ 
+ XYPOSITION SurfaceImpl::Ascent(Font &font)
+@@ -651,8 +651,10 @@
+ 	ox += rc.left;
+ 	oy += rc.top;
+ 
+-	QDesktopWidget *desktop = QApplication::desktop();
+-	QRect rectDesk = desktop->availableGeometry(QPoint(ox, oy));
++	QScreen *screen = QGuiApplication::screenAt(QPoint(ox, oy));
++	if (!screen)
++		screen = QGuiApplication::primaryScreen();
++	QRect rectDesk = screen->availableGeometry();
+ 	/* do some corrections to fit into screen */
+ 	int sizex = rc.right - rc.left;
+ 	int sizey = rc.bottom - rc.top;
+@@ -738,8 +740,10 @@
+ {
+ 	QPoint originGlobal = window(wid)->mapToGlobal(QPoint(0, 0));
+ 	QPoint posGlobal = window(wid)->mapToGlobal(QPoint(pt.x, pt.y));
+-	QDesktopWidget *desktop = QApplication::desktop();
+-	QRect rectScreen = desktop->availableGeometry(posGlobal);
++	QScreen *screen = QGuiApplication::screenAt(posGlobal);
++	if (!screen)
++		screen = QGuiApplication::primaryScreen();
++	QRect rectScreen = screen->availableGeometry();
+ 	rectScreen.translate(-originGlobal.x(), -originGlobal.y());
+ 	return PRectangle(rectScreen.left(), rectScreen.top(),
+ 	        rectScreen.right(), rectScreen.bottom());
+@@ -790,7 +794,7 @@
+ 
+ protected:
+ 	virtual void mouseDoubleClickEvent(QMouseEvent *event);
+-	virtual QStyleOptionViewItem viewOptions() const;
++	void initViewItemOption(QStyleOptionViewItem *option) const override;
+ 
+ private:
+ 	CallBackAction doubleClickAction;
+@@ -1089,11 +1093,10 @@
+ 	}
+ }
+ 
+-QStyleOptionViewItem ListWidget::viewOptions() const
++void ListWidget::initViewItemOption(QStyleOptionViewItem *option) const
+ {
+-	QStyleOptionViewItem result = QListWidget::viewOptions();
+-	result.state |= QStyle::State_Active;
+-	return result;
++	QListWidget::initViewItemOption(option);
++	option->state |= QStyle::State_Active;
+ }
+ 
+ //----------------------------------------------------------------------
+--- a/qrenderdoc/3rdparty/scintilla/qt/ScintillaEditBase/PlatQt.h
++++ b/qrenderdoc/3rdparty/scintilla/qt/ScintillaEditBase/PlatQt.h
+@@ -16,6 +16,7 @@
+ #include <QPaintDevice>
+ #include <QPainter>
+ #include <QHash>
++#include <QTextCodec>
+ 
+ #ifdef SCI_NAMESPACE
+ namespace Scintilla {
+--- a/qrenderdoc/3rdparty/scintilla/qt/ScintillaEditBase/ScintillaEditBase.cpp
++++ b/qrenderdoc/3rdparty/scintilla/qt/ScintillaEditBase/ScintillaEditBase.cpp
+@@ -152,7 +152,7 @@
+ 
+ void ScintillaEditBase::wheelEvent(QWheelEvent *event)
+ {
+-	if (event->orientation() == Qt::Horizontal) {
++	if (qAbs(event->angleDelta().x()) > qAbs(event->angleDelta().y())) {
+ 		if (horizontalScrollBarPolicy() == Qt::ScrollBarAlwaysOff)
+ 			event->ignore();
+ 		else
+@@ -161,7 +161,7 @@
+ 		if (QApplication::keyboardModifiers() & Qt::ControlModifier) {
+ 			// Zoom! We play with the font sizes in the styles.
+ 			// Number of steps/line is ignored, we just care if sizing up or down
+-			if (event->delta() > 0) {
++			if (event->angleDelta().y() > 0) {
+ 				sqt->KeyCommand(SCI_ZOOMIN);
+ 			} else {
+ 				sqt->KeyCommand(SCI_ZOOMOUT);
+@@ -293,7 +293,7 @@
+ 
+ 	emit buttonPressed(event);
+ 
+-	if (event->button() == Qt::MidButton &&
++	if (event->button() == Qt::MiddleButton &&
+ 	    QApplication::clipboard()->supportsSelection()) {
+ 		SelectionPosition selPos = sqt->SPositionFromLocation(
+ 					pos, false, false, sqt->UserVirtualSpace());
+@@ -610,7 +610,7 @@
+ 	int line = send(SCI_LINEFROMPOSITION, pos);
+ 
+ 	switch (query) {
+-		case Qt::ImMicroFocus:
++		case Qt::ImCursorRectangle:
+ 		{
+ 			int startPos = (preeditPos >= 0) ? preeditPos : pos;
+ 			Point pt = sqt->LocationFromPosition(startPos);
+--- a/qrenderdoc/3rdparty/scintilla/qt/ScintillaEditBase/ScintillaEditBase.h
++++ b/qrenderdoc/3rdparty/scintilla/qt/ScintillaEditBase/ScintillaEditBase.h
+@@ -17,7 +17,7 @@
+ 
+ #include <QAbstractScrollArea>
+ #include <QMimeData>
+-#include <QTime>
++#include <QElapsedTimer>
+ 
+ #ifdef SCI_NAMESPACE
+ namespace Scintilla {
+@@ -137,7 +137,7 @@
+ private:
+ 	ScintillaQt *sqt;
+ 
+-	QTime time;
++	QElapsedTimer time;
+ 
+ 	int preeditPos;
+ 	QString preeditString;
+--- a/qrenderdoc/3rdparty/toolwindowmanager/ToolWindowManagerArea.cpp
++++ b/qrenderdoc/3rdparty/toolwindowmanager/ToolWindowManagerArea.cpp
+@@ -194,7 +194,7 @@
+         // stop internal tab drag in QTabBar
+         QMouseEvent *releaseEvent =
+             new QMouseEvent(QEvent::MouseButtonRelease, static_cast<QMouseEvent *>(event)->pos(),
+-                            Qt::LeftButton, Qt::LeftButton, 0);
++                            Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+         qApp->sendEvent(tabBar(), releaseEvent);
+         m_manager->startDrag(QList<QWidget *>() << toolWindow, NULL);
+       }
+--- a/qrenderdoc/3rdparty/toolwindowmanager/ToolWindowManager.cpp
++++ b/qrenderdoc/3rdparty/toolwindowmanager/ToolWindowManager.cpp
+@@ -25,7 +25,6 @@
+ #include "ToolWindowManager.h"
+ #include <QApplication>
+ #include <QDebug>
+-#include <QDesktopWidget>
+ #include <QDrag>
+ #include <QEvent>
+ #include <QMetaMethod>
+@@ -70,7 +69,7 @@
+   m_hoverArea = NULL;
+ 
+   QPalette pal = palette();
+-  pal.setColor(QPalette::Background, pal.color(QPalette::Highlight));
++  pal.setColor(QPalette::Window, pal.color(QPalette::Highlight));
+ 
+   m_previewOverlay = new QWidget(NULL);
+   m_previewOverlay->setAutoFillBackground(true);
+@@ -664,7 +663,7 @@
+     wrapper->show();
+     if(wrapper->windowState() & Qt::WindowMaximized)
+     {
+-      wrapper->setWindowState(0);
++      wrapper->setWindowState(Qt::WindowNoState);
+       wrapper->setWindowState(Qt::WindowMaximized);
+     }
+   }
+@@ -1350,7 +1349,6 @@
+     QPainter p(&m_pixmaps[ref]);
+     p.setCompositionMode(QPainter::CompositionMode_Source);
+     p.setRenderHint(QPainter::Antialiasing);
+-    p.setRenderHint(QPainter::HighQualityAntialiasing);
+ 
+     QRectF rect(0, 0, m_dropHotspotDimension, m_dropHotspotDimension);
+ 
+--- a/qrenderdoc/3rdparty/toolwindowmanager/ToolWindowManagerTabBar.cpp
++++ b/qrenderdoc/3rdparty/toolwindowmanager/ToolWindowManagerTabBar.cpp
+@@ -51,8 +51,8 @@
+ 
+   buttonOpt.initFrom(parentWidget());
+   buttonOpt.iconSize = QSize(size, size);
+-  buttonOpt.subControls = 0;
+-  buttonOpt.activeSubControls = 0;
++  buttonOpt.subControls = QStyle::SC_None;
++  buttonOpt.activeSubControls = QStyle::SC_None;
+   buttonOpt.features = QStyleOptionToolButton::None;
+   buttonOpt.arrowType = Qt::NoArrow;
+   buttonOpt.state |= QStyle::State_AutoRaise;
+@@ -157,8 +157,8 @@
+ 
+     buttonOpt.initFrom(parentWidget());
+     buttonOpt.iconSize = QSize(size, size);
+-    buttonOpt.subControls = 0;
+-    buttonOpt.activeSubControls = 0;
++    buttonOpt.subControls = QStyle::SC_None;
++    buttonOpt.activeSubControls = QStyle::SC_None;
+     buttonOpt.features = QStyleOptionToolButton::None;
+     buttonOpt.arrowType = Qt::NoArrow;
+     buttonOpt.state = QStyle::State_Active | QStyle::State_Enabled | QStyle::State_AutoRaise;
+--- a/qrenderdoc/3rdparty/toolwindowmanager/ToolWindowManagerWrapper.cpp
++++ b/qrenderdoc/3rdparty/toolwindowmanager/ToolWindowManagerWrapper.cpp
+@@ -61,7 +61,6 @@
+ 
+   QVBoxLayout *mainLayout = new QVBoxLayout(this);
+   mainLayout->setContentsMargins(0, 0, 0, 0);
+-  mainLayout->setMargin(0);
+   mainLayout->setSpacing(0);
+   m_manager->m_wrappers << this;
+ 
+@@ -361,7 +360,7 @@
+     QStylePainter p(this);
+ 
+     QStyleOptionFrame frameOptions;
+-    frameOptions.init(this);
++    frameOptions.initFrom(this);
+     p.drawPrimitive(QStyle::PE_FrameDockWidget, frameOptions);
+ 
+     // Title must be painted after the frame, since the areas overlap, and
+@@ -382,8 +381,8 @@
+ 
+     buttonOpt.initFrom(this);
+     buttonOpt.iconSize = QSize(m_closeButtonSize, m_closeButtonSize);
+-    buttonOpt.subControls = 0;
+-    buttonOpt.activeSubControls = 0;
++    buttonOpt.subControls = QStyle::SC_None;
++    buttonOpt.activeSubControls = QStyle::SC_None;
+     buttonOpt.features = QStyleOptionToolButton::None;
+     buttonOpt.arrowType = Qt::NoArrow;
+     buttonOpt.state = QStyle::State_Active | QStyle::State_Enabled | QStyle::State_AutoRaise;
+--- a/qrenderdoc/Code/BufferFormatter.cpp
++++ b/qrenderdoc/Code/BufferFormatter.cpp
+@@ -2895,7 +2895,7 @@
+           format += QString::number(desc.columns);
+ 
+         if(!desc.name.empty())
+-          format += lit(" ") + desc.name;
++          format += lit(" ") + QString(desc.name);
+ 
+         if(desc.elements > 1)
+           format += QFormatStr("[%1]").arg(desc.elements);
+@@ -4087,7 +4087,7 @@
+                 }
+                 if(newval.val & var.type.members[i].defaultValue)
+                 {
+-                  newval.str += var.type.members[i].name;
++                  newval.str += QString(var.type.members[i].name);
+                   newval.str += lit(" | ");
+                 }
+               }
+--- a/qrenderdoc/Code/CaptureContext.cpp
++++ b/qrenderdoc/Code/CaptureContext.cpp
+@@ -585,7 +585,7 @@
+   for(QAction *a : m_MainWindow->GetMenuActions())
+     CleanMenu(a);
+ 
+-  m_RegisteredMenuItems.removeAll(NULL);
++  m_RegisteredMenuItems.removeAll(QPointer<RegisteredMenuItem>());
+ 
+   return ret;
+ }
+@@ -1157,9 +1157,9 @@
+       }
+ 
+       if(m_CurWinSystem == WindowingSystem::XCB)
+-        m_XCBConnection = QX11Info::connection();
++        m_XCBConnection = X11Connection();
+       else
+-        m_X11Display = QX11Info::display();
++        m_X11Display = X11Display();
+     }
+ 
+ #elif defined(RENDERDOC_PLATFORM_APPLE)
+--- a/qrenderdoc/Code/CaptureContext.h
++++ b/qrenderdoc/Code/CaptureContext.h
+@@ -34,7 +34,21 @@
+ #include "ReplayManager.h"
+ 
+ #if defined(RENDERDOC_PLATFORM_LINUX)
+-#include <QX11Info>
++#include <QGuiApplication>
++
++inline Display *X11Display()
++{
++  QNativeInterface::QX11Application *x11 =
++      qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
++  return x11 ? x11->display() : NULL;
++}
++
++inline xcb_connection_t *X11Connection()
++{
++  QNativeInterface::QX11Application *x11 =
++      qGuiApp->nativeInterface<QNativeInterface::QX11Application>();
++  return x11 ? x11->connection() : NULL;
++}
+ #endif
+ 
+ class MainWindow;
+--- a/qrenderdoc/Code/Interface/PersistentConfig.cpp
++++ b/qrenderdoc/Code/Interface/PersistentConfig.cpp
+@@ -298,7 +298,7 @@
+       if(settings.contains(lit("shader.debug.searchPaths")))
+       {
+         QStringList searchPaths = settings[lit("shader.debug.searchPaths")].toString().split(
+-            QLatin1Char(';'), QString::SkipEmptyParts);
++            QLatin1Char(';'), Qt::SkipEmptyParts);
+ 
+         SDObject *debug = RENDERDOC_SetConfigSetting("DXBC.Debug.SearchDirPaths");
+ 
+--- a/qrenderdoc/Code/MiniQtHelper.cpp
++++ b/qrenderdoc/Code/MiniQtHelper.cpp
+@@ -190,7 +190,7 @@
+ 
+   QVBoxLayout l;
+   l.addWidget(widget);
+-  l.setMargin(3);
++  l.setContentsMargins(3, 3, 3, 3);
+ 
+   m_CurrentDialog->setLayout(&l);
+ 
+--- a/qrenderdoc/Code/QRDUtils.cpp
++++ b/qrenderdoc/Code/QRDUtils.cpp
+@@ -1897,7 +1897,7 @@
+   {
+     QPainter painter(&pm);
+ 
+-    QPen pen(parentWidget->palette().foreground(), 1.0);
++    QPen pen(parentWidget->palette().windowText(), 1.0);
+     painter.setPen(pen);
+     painter.drawLine(QPoint(0, 0), QPoint(h - 1, 0));
+     painter.drawLine(QPoint(h - 1, 0), QPoint(h - 1, h - 1));
+@@ -2555,7 +2555,8 @@
+ {
+   QFileDialog fd(parent, caption, dir, QString());
+   fd.setAcceptMode(QFileDialog::AcceptOpen);
+-  fd.setFileMode(QFileDialog::DirectoryOnly);
++  fd.setFileMode(QFileDialog::Directory);
++  options |= QFileDialog::ShowDirsOnly;
+   fd.setOptions(options);
+   show(&fd);
+ 
+@@ -3987,7 +3988,7 @@
+ Qt::ItemFlags StructuredDataItemModel::flags(const QModelIndex &index) const
+ {
+   if(!index.isValid())
+-    return 0;
++    return Qt::NoItemFlags;
+ 
+   return QAbstractItemModel::flags(index);
+ }
+--- a/qrenderdoc/Code/qrenderdoc.cpp
++++ b/qrenderdoc/Code/qrenderdoc.cpp
+@@ -182,10 +182,6 @@
+ 
+ int main(int argc, char *argv[])
+ {
+-  // call this as the very first thing - no-op on other platforms, but on linux it means
+-  // XInitThreads will be called allowing driver access to xlib on multiple threads.
+-  QCoreApplication::setAttribute(Qt::AA_X11InitThreads);
+-
+   qInstallMessageHandler(sharedLogOutput);
+ 
+   // there seems to be a persistent crash in QWidgetPrivate::subtractOpaqueSiblings where a widget
+@@ -578,7 +574,7 @@
+     {
+       GlobalEnvironment env;
+ #if defined(RENDERDOC_PLATFORM_LINUX)
+-      env.xlibDisplay = QX11Info::display();
++      env.xlibDisplay = X11Display();
+       if(QGuiApplication::platformName() == lit("wayland"))
+       {
+         env.waylandDisplay = (wl_display *)AccessWaylandPlatformInterface("display", NULL);
+--- a/qrenderdoc/qrenderdoc.pro
++++ b/qrenderdoc/qrenderdoc.pro
+@@ -4,7 +4,7 @@
+ #
+ #-------------------------------------------------
+ 
+-QT       += core gui widgets svg network
++QT       += core gui widgets svg network core5compat
+ 
+ CONFIG   += silent
+ 
+@@ -134,7 +134,7 @@
+ 	SOURCES += $$CMAKE_DIR/qrenderdoc/qrenderdoc_python.cxx
+ 
+ 	CONFIG += warn_off
+-	CONFIG += c++14
++	QMAKE_CXXFLAGS += -std=c++17
+ 	QMAKE_CFLAGS_WARN_OFF -= -w
+ 	QMAKE_CXXFLAGS_WARN_OFF -= -w
+ 
+@@ -158,7 +158,6 @@
+ 		QMAKE_POST_LINK += ln -sf $$[QT_INSTALL_PLUGINS] $${QTPLUGINS_PATH} ;
+ 		QMAKE_POST_LINK += sh $$_PRO_FILE_PWD_/../util/set_plist_version.sh $${RENDERDOC_VERSION}.0 $${INFO_PLIST_PATH}
+ 	} else {
+-		QT += x11extras
+ 		DEFINES += RENDERDOC_PLATFORM_POSIX RENDERDOC_PLATFORM_LINUX RENDERDOC_WINDOWING_XLIB RENDERDOC_WINDOWING_XCB
+ 		QMAKE_LFLAGS += '-Wl,--no-as-needed -rdynamic'
+ 	}
+--- a/qrenderdoc/Styles/RDStyle/RDStyle.cpp
++++ b/qrenderdoc/Styles/RDStyle/RDStyle.cpp
+@@ -1546,7 +1546,7 @@
+ 
+     return;
+   }
+-  else if(element == QStyle::PE_IndicatorViewItemCheck || element == QStyle::PE_IndicatorCheckBox)
++  else if(element == QStyle::PE_IndicatorItemViewItemCheck || element == QStyle::PE_IndicatorCheckBox)
+   {
+     QRect rect = opt->rect;
+     int w = rect.width();
+--- a/qrenderdoc/Styles/RDStyle/RDStyle.h
++++ b/qrenderdoc/Styles/RDStyle/RDStyle.h
+@@ -99,7 +99,7 @@
+   bool eventFilter(QObject *watched, QEvent *event) override;
+ 
+   const QBrush &outlineBrush(const QPalette &pal,
+-                             QPalette::ColorRole role = QPalette::Foreground) const;
++                             QPalette::ColorRole role = QPalette::WindowText) const;
+ 
+   void drawRoundedRectBorder(const QStyleOption *opt, QPainter *p, const QWidget *widget,
+                              QPalette::ColorRole fillRole, bool shadow) const;
+--- a/qrenderdoc/Styles/RDTweakedNativeStyle/RDTweakedNativeStyle.cpp
++++ b/qrenderdoc/Styles/RDTweakedNativeStyle/RDTweakedNativeStyle.cpp
+@@ -521,7 +521,7 @@
+       // elide text from the right if there's not enough space
+       QFontMetrics metrics(toolopt->font);
+ 
+-      int space = metrics.width(QLatin1Char(' '));
++      int space = metrics.horizontalAdvance(QLatin1Char(' '));
+       textRect = QStyle::visualRect(opt->direction, rect, textRect);
+ 
+       if(toolopt->toolButtonStyle == Qt::ToolButtonTextOnly)
+--- a/qrenderdoc/Widgets/AnnotationDisplay.cpp
++++ b/qrenderdoc/Widgets/AnnotationDisplay.cpp
+@@ -50,7 +50,7 @@
+ 
+   QVBoxLayout *layout = new QVBoxLayout(this);
+   layout->setSpacing(0);
+-  layout->setMargin(m_Standalone ? 3 : 0);
++  layout->setContentsMargins(m_Standalone ? QMargins(3, 3, 3, 3) : QMargins(0, 0, 0, 0));
+ 
+   layout->addWidget(m_Tree);
+ 
+--- a/qrenderdoc/Widgets/Extended/RDHeaderView.cpp
++++ b/qrenderdoc/Widgets/Extended/RDHeaderView.cpp
+@@ -857,7 +857,7 @@
+   if(accumRect.right() < e->rect().right())
+   {
+     QStyleOption opt;
+-    opt.init(this);
++    opt.initFrom(this);
+     opt.state |= QStyle::State_Horizontal;
+     opt.rect =
+         QRect(accumRect.right() + 1, 0, e->rect().right() - accumRect.right(), viewport()->height());
+--- a/qrenderdoc/Widgets/Extended/RDLabel.cpp
++++ b/qrenderdoc/Widgets/Extended/RDLabel.cpp
+@@ -163,7 +163,8 @@
+ 
+ void RDLabel::resizeEvent(QResizeEvent *event)
+ {
+-  const QPixmap *p = pixmap();
++  QPixmap pm = pixmap();
++  const QPixmap *p = pm.isNull() ? NULL : &pm;
+   if(m_preserveRatio && p)
+   {
+     QRect r = rect();
+--- a/qrenderdoc/Widgets/Extended/RDTableView.h
++++ b/qrenderdoc/Widgets/Extended/RDTableView.h
+@@ -65,7 +65,12 @@
+ 
+   void setColumnGroupRole(int role);
+   int columnGroupRole() const { return m_columnGroupRole; }
+-  QStyleOptionViewItem viewOptions() const override { return QTableView::viewOptions(); }
++  QStyleOptionViewItem viewOptions() const
++  {
++    QStyleOptionViewItem opt;
++    initViewItemOption(&opt);
++    return opt;
++  }
+   void setPinnedColumns(int numColumns);
+   int pinnedColumns() const { return m_pinnedColumns; }
+ protected:
+--- a/qrenderdoc/Widgets/Extended/RDToolTip.cpp
++++ b/qrenderdoc/Widgets/Extended/RDToolTip.cpp
+@@ -24,9 +24,9 @@
+ 
+ #include "RDToolTip.h"
+ #include <QApplication>
+-#include <QDesktopWidget>
+ #include <QMouseEvent>
+ #include <QProxyStyle>
++#include <QScreen>
+ #include <QStyleOptionFrame>
+ #include <QStylePainter>
+ 
+@@ -36,7 +36,10 @@
+ 
+   // estimate, as this is not easily queryable
+   const QPoint cursorSize(16, 16);
+-  const QRect screenAvailGeom = QApplication::desktop()->availableGeometry(p);
++  QScreen *screen = QGuiApplication::screenAt(p);
++  if(!screen)
++    screen = QGuiApplication::primaryScreen();
++  const QRect screenAvailGeom = screen->availableGeometry();
+ 
+   // start with the tooltip placed bottom-right of the cursor, as the default
+   QRect tooltipRect;
+@@ -94,7 +97,7 @@
+ {
+   QStylePainter p(this);
+   QStyleOptionFrame opt;
+-  opt.init(this);
++  opt.initFrom(this);
+   p.drawPrimitive(QStyle::PE_PanelTipLabel, opt);
+   p.end();
+ 
+@@ -131,7 +134,7 @@
+ {
+   QStyleHintReturnMask frameMask;
+   QStyleOption option;
+-  option.init(this);
++  option.initFrom(this);
+   if(style()->styleHint(QStyle::SH_ToolTip_Mask, &option, this, &frameMask))
+     setMask(frameMask.region);
+ 
+--- a/qrenderdoc/Widgets/Extended/RDTreeView.cpp
++++ b/qrenderdoc/Widgets/Extended/RDTreeView.cpp
+@@ -187,7 +187,7 @@
+ void RDTreeView::wheelEvent(QWheelEvent *e)
+ {
+   QTreeView::wheelEvent(e);
+-  m_currentHoverIndex = indexAt(e->pos());
++  m_currentHoverIndex = indexAt(e->position().toPoint());
+ }
+ 
+ void RDTreeView::leaveEvent(QEvent *e)
+@@ -578,8 +578,8 @@
+   {
+     QPen p = painter->pen();
+ 
+-    QColor back = options.palette.color(QPalette::Active, QPalette::Background);
+-    QColor fore = options.palette.color(QPalette::Active, QPalette::Foreground);
++    QColor back = options.palette.color(QPalette::Active, QPalette::Window);
++    QColor fore = options.palette.color(QPalette::Active, QPalette::WindowText);
+ 
+     // draw the grid lines with a colour half way between background and foreground
+     painter->setPen(QPen(QColor::fromRgbF(back.redF() * 0.8 + fore.redF() * 0.2,
+@@ -678,7 +678,7 @@
+   if(foreColVar.isValid())
+   {
+     foreCol = foreColVar.value<QBrush>().color();
+-    opt.palette.setColor(QPalette::Foreground, foreCol);
++    opt.palette.setColor(QPalette::WindowText, foreCol);
+     opt.palette.setColor(QPalette::Text, foreCol);
+   }
+ 
+@@ -707,7 +707,8 @@
+     if(model()->rowCount(index) == 0)
+       return;
+ 
+-    QStyleOptionViewItem branchopt = viewOptions();
++    QStyleOptionViewItem branchopt;
++    initViewItemOption(&branchopt);
+ 
+     branchopt.rect = primitive;
+ 
+--- a/qrenderdoc/Widgets/Extended/RDTreeWidget.cpp
++++ b/qrenderdoc/Widgets/Extended/RDTreeWidget.cpp
+@@ -153,7 +153,7 @@
+   Qt::ItemFlags flags(const QModelIndex &index) const override
+   {
+     if(!index.isValid())
+-      return 0;
++      return Qt::NoItemFlags;
+ 
+     RDTreeWidgetItem *item = itemForIndex(index);
+ 
+@@ -654,7 +654,7 @@
+   m_queueUpdates = true;
+ 
+   m_queuedItem = NULL;
+-  m_lowestIndex = m_highestIndex = qMakePair<int, int>(-1, -1);
++  m_lowestIndex = m_highestIndex = QPair<int, int>(-1, -1);
+   m_queuedChildren = false;
+   m_queuedRoles = 0;
+ 
+@@ -913,8 +913,8 @@
+     if(m_lowestIndex.first == -1)
+     {
+       m_queuedItem = item;
+-      m_lowestIndex = qMakePair<int, int>(row, 0);
+-      m_highestIndex = qMakePair<int, int>(m_lowestIndex.first, m_headers.count() - 1);
++      m_lowestIndex = QPair<int, int>(row, 0);
++      m_highestIndex = QPair<int, int>(m_lowestIndex.first, m_headers.count() - 1);
+     }
+     else
+     {
+@@ -952,8 +952,8 @@
+       // in a later row, but we're generally only changing data *or* adding children, not both,
+       // and in either case this is primarily about batching updates not providing a minimal update
+       // set
+-      m_lowestIndex = qMakePair<int, int>(0, 0);
+-      m_highestIndex = qMakePair<int, int>(0, m_headers.count() - 1);
++      m_lowestIndex = QPair<int, int>(0, 0);
++      m_highestIndex = QPair<int, int>(0, m_headers.count() - 1);
+     }
+     else
+     {
+--- a/qrenderdoc/Widgets/FindReplace.cpp
++++ b/qrenderdoc/Widgets/FindReplace.cpp
+@@ -47,8 +47,8 @@
+   RDLineEdit *edit = new RDLineEdit(this);
+   ui->findText->setLineEdit(edit);
+ 
+-  ui->findText->setAutoCompletion(false);
+-  ui->replaceText->setAutoCompletion(false);
++  ui->findText->setCompleter(nullptr);
++  ui->replaceText->setCompleter(nullptr);
+ 
+   QObject::connect(edit, &RDLineEdit::keyPress, [this](QKeyEvent *event) {
+     if(event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
+--- a/qrenderdoc/Widgets/MarkerBreadcrumbs.cpp
++++ b/qrenderdoc/Widgets/MarkerBreadcrumbs.cpp
+@@ -61,7 +61,7 @@
+ 
+ Qt::Orientations BreadcrumbsLayout::expandingDirections() const
+ {
+-  return 0;
++  return Qt::Orientations();
+ }
+ 
+ QSize BreadcrumbsLayout::minimumSize() const
+@@ -217,7 +217,7 @@
+ 
+   m_Layout = new BreadcrumbsLayout(this, m_ElidedItems);
+   m_Layout->setContentsMargins(QMargins(0, 2, 0, 2));
+-  m_Layout->setMargin(0);
++  m_Layout->setContentsMargins(0, 0, 0, 0);
+   setLayout(m_Layout);
+ 
+   m_ElidedMenu = new QMenu(this);
+--- a/qrenderdoc/Widgets/ResourcePreview.cpp
++++ b/qrenderdoc/Widgets/ResourcePreview.cpp
+@@ -58,8 +58,8 @@
+ 
+ void ResourcePreview::Initialise()
+ {
+-  setBackgroundRole(QPalette::Background);
+-  setForegroundRole(QPalette::Foreground);
++  setBackgroundRole(QPalette::Window);
++  setForegroundRole(QPalette::WindowText);
+ 
+   QPalette Pal(palette());
+ 
+@@ -71,13 +71,13 @@
+ 
+   ui->slotLabel->setPalette(palette());
+   ui->slotLabel->setBackgroundRole(QPalette::Dark);
+-  ui->slotLabel->setForegroundRole(QPalette::Foreground);
++  ui->slotLabel->setForegroundRole(QPalette::WindowText);
+   ui->slotLabel->setAutoFillBackground(true);
+   ui->slotLabel->setFont(Formatter::PreferredFont());
+   ui->descriptionLabel->setPalette(palette());
+   ui->descriptionLabel->setAutoFillBackground(true);
+   ui->descriptionLabel->setBackgroundRole(QPalette::Dark);
+-  ui->descriptionLabel->setForegroundRole(QPalette::Foreground);
++  ui->descriptionLabel->setForegroundRole(QPalette::WindowText);
+   ui->descriptionLabel->setFont(Formatter::PreferredFont());
+ 
+   if(ui->thumbnail)
+@@ -138,7 +138,7 @@
+ {
+   m_Selected = sel;
+ 
+-  setForegroundRole(sel ? QPalette::Highlight : QPalette::Foreground);
++  setForegroundRole(sel ? QPalette::Highlight : QPalette::WindowText);
+ }
+ 
+ WindowingData ResourcePreview::GetWidgetWindowingData()
+--- a/qrenderdoc/Widgets/TextureGoto.cpp
++++ b/qrenderdoc/Widgets/TextureGoto.cpp
+@@ -39,7 +39,7 @@
+ 
+   QHBoxLayout *hbox = new QHBoxLayout(this);
+   hbox->setSpacing(5);
+-  hbox->setMargin(0);
++  hbox->setContentsMargins(0, 0, 0, 0);
+ 
+   QFrame *frame = new QFrame(this);
+   frame->setGeometry(geometry());
+--- a/qrenderdoc/Windows/BufferViewer.cpp
++++ b/qrenderdoc/Windows/BufferViewer.cpp
+@@ -296,7 +296,7 @@
+   {
+     CameraWrapper::MouseWheel(e);
+ 
+-    float mod = (1.0f - e->delta() / 2500.0f);
++    float mod = (1.0f - e->angleDelta().y() / 2500.0f);
+ 
+     SetDistance(qMax(1e-6f, m_Distance * mod));
+   }
+@@ -497,7 +497,7 @@
+ {
+   BufferData()
+   {
+-    refcount.store(1);
++    refcount.storeRelaxed(1);
+     stride = 0;
+   }
+ 
+@@ -959,7 +959,7 @@
+   Qt::ItemFlags flags(const QModelIndex &index) const override
+   {
+     if(!index.isValid())
+-      return 0;
++      return Qt::NoItemFlags;
+ 
+     return QAbstractItemModel::flags(index);
+   }
+--- a/qrenderdoc/Windows/DebugMessageView.cpp
++++ b/qrenderdoc/Windows/DebugMessageView.cpp
+@@ -63,7 +63,7 @@
+   Qt::ItemFlags flags(const QModelIndex &index) const override
+   {
+     if(!index.isValid())
+-      return 0;
++      return Qt::NoItemFlags;
+ 
+     return QAbstractItemModel::flags(index);
+   }
+@@ -198,7 +198,8 @@
+ 
+   bool lessThan(const QModelIndex &left, const QModelIndex &right) const override
+   {
+-    return sourceModel()->data(left, SortDataRole) < sourceModel()->data(right, SortDataRole);
++    return QVariant::compare(sourceModel()->data(left, SortDataRole),
++                            sourceModel()->data(right, SortDataRole)) == QPartialOrdering::Less;
+   }
+ 
+ private:
+--- a/qrenderdoc/Windows/DescriptorViewer.cpp
++++ b/qrenderdoc/Windows/DescriptorViewer.cpp
+@@ -434,7 +434,7 @@
+   Qt::ItemFlags flags(const QModelIndex &index) const override
+   {
+     if(!index.isValid())
+-      return 0;
++      return Qt::NoItemFlags;
+ 
+     return QAbstractItemModel::flags(index);
+   }
+@@ -1284,15 +1284,6 @@
+ {
+   ui->setupUi(this);
+ 
+-  {
+-    static bool registered = false;
+-    if(!registered)
+-    {
+-      registered = true;
+-      QMetaType::registerComparators<ButtonTag>();
+-    }
+-  }
+-
+   m_Model = new DescriptorItemModel(ctx, *this, this);
+ 
+   ui->descriptors->setModel(m_Model);
+--- a/qrenderdoc/Windows/Dialogs/CameraControlsDialog.cpp
++++ b/qrenderdoc/Windows/Dialogs/CameraControlsDialog.cpp
+@@ -464,7 +464,7 @@
+ #elif defined(Q_OS_LINUX)
+ 
+ #include <dlfcn.h>
+-#include <QX11Info>
++#include "Code/CaptureContext.h"
+ 
+ // predeclare enough of xkbcommon, so we don't have a new build time dependency on it. Qt will load it for us
+ extern "C" {
+@@ -550,7 +550,7 @@
+   // if both general and xcb symbols loaded, we're good to go
+   if(dyn_xkb_context_new && dyn_xkb_x11_keymap_new_from_device)
+   {
+-    xcb_connection_t *connection = QX11Info::connection();
++    xcb_connection_t *connection = X11Connection();
+     xkb_context *context = dyn_xkb_context_new(XKB_CONTEXT_NO_DEFAULT_INCLUDES);
+     int core_device_id = dyn_xkb_x11_get_core_keyboard_device_id(connection);
+     xkb_keymap *keymap = dyn_xkb_x11_keymap_new_from_device(context, connection, core_device_id,
+--- a/qrenderdoc/Windows/Dialogs/CaptureDialog.cpp
++++ b/qrenderdoc/Windows/Dialogs/CaptureDialog.cpp
+@@ -69,7 +69,7 @@
+ 
+     QColor base = pal.color(QPalette::ToolTipBase);
+ 
+-    pal.setColor(QPalette::Foreground, pal.color(QPalette::ToolTipText));
++    pal.setColor(QPalette::WindowText, pal.color(QPalette::ToolTipText));
+     pal.setColor(QPalette::Window, base);
+     pal.setColor(QPalette::Base, base.darker(120));
+ 
+@@ -79,7 +79,7 @@
+   calcPaletteFromStyle(NULL);
+ 
+   warning->setBackgroundRole(QPalette::Window);
+-  warning->setForegroundRole(QPalette::Foreground);
++  warning->setForegroundRole(QPalette::WindowText);
+ 
+   QObject::connect(warning, &RDLabel::mouseMoved,
+                    [warning](QMouseEvent *) { warning->setBackgroundRole(QPalette::Base); });
+--- a/qrenderdoc/Windows/Dialogs/ConfigEditor.cpp
++++ b/qrenderdoc/Windows/Dialogs/ConfigEditor.cpp
+@@ -135,7 +135,7 @@
+   Qt::ItemFlags flags(const QModelIndex &index) const override
+   {
+     if(!index.isValid())
+-      return 0;
++      return Qt::NoItemFlags;
+ 
+     Qt::ItemFlags ret = QAbstractItemModel::flags(index);
+ 
+@@ -251,7 +251,7 @@
+       }
+       else if(role == Qt::TextAlignmentRole && col == Column_ResetButton)
+       {
+-        return Qt::AlignHCenter + Qt::AlignTop;
++        return int(Qt::AlignHCenter | Qt::AlignTop);
+       }
+       else if(role == Qt::ToolTipRole)
+       {
+@@ -419,8 +419,8 @@
+       int size = m_Editor->style()->pixelMetric(QStyle::PM_SmallIconSize, 0, m_Editor);
+ 
+       buttonOpt.iconSize = QSize(size, size);
+-      buttonOpt.subControls = 0;
+-      buttonOpt.activeSubControls = 0;
++      buttonOpt.subControls = QStyle::SC_None;
++      buttonOpt.activeSubControls = QStyle::SC_None;
+       buttonOpt.features = QStyleOptionToolButton::None;
+       buttonOpt.arrowType = Qt::NoArrow;
+       buttonOpt.state = QStyle::State_Active | QStyle::State_Enabled | QStyle::State_AutoRaise;
+--- a/qrenderdoc/Windows/Dialogs/CrashDialog.cpp
++++ b/qrenderdoc/Windows/Dialogs/CrashDialog.cpp
+@@ -25,7 +25,6 @@
+ #include "CrashDialog.h"
+ #include <QApplication>
+ #include <QDateTime>
+-#include <QDesktopWidget>
+ #include <QElapsedTimer>
+ #include <QFileInfo>
+ #include <QHttpMultiPart>
+@@ -485,7 +484,7 @@
+   multiPart->setParent(m_Request);
+ 
+   QObject::connect(
+-      m_Request, OverloadedSlot<QNetworkReply::NetworkError>::of(&QNetworkReply::error),
++      m_Request, &QNetworkReply::errorOccurred,
+       [this](QNetworkReply::NetworkError err) {
+         ui->progressBar->setValue(0);
+         if(m_Request->error() == QNetworkReply::ProtocolInvalidOperationError)
+--- a/qrenderdoc/Windows/Dialogs/PerformanceCounterSelection.cpp
++++ b/qrenderdoc/Windows/Dialogs/PerformanceCounterSelection.cpp
+@@ -452,7 +452,7 @@
+         selectedCounters.insert(m_UuidToCounter[uuid]);
+       }
+ 
+-      SetSelectedCounters(selectedCounters.toList());
++      SetSelectedCounters(QList<GPUCounter>(selectedCounters.begin(), selectedCounters.end()));
+     }
+     else
+     {
+--- a/qrenderdoc/Windows/Dialogs/UpdateDialog.cpp
++++ b/qrenderdoc/Windows/Dialogs/UpdateDialog.cpp
+@@ -49,7 +49,7 @@
+   setWindowFlags((windowFlags() | Qt::MSWindowsFixedSizeDialogHint) &
+                  ~Qt::WindowContextHelpButtonHint);
+ 
+-  QStringList lines = updateResponse.split(QLatin1Char('\n'), QString::SkipEmptyParts);
++  QStringList lines = updateResponse.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+ 
+   m_NewVer = lines[0];
+   m_URL = lines[1];
+@@ -199,7 +199,7 @@
+     });
+ 
+     QObject::connect(
+-        m_Request, OverloadedSlot<QNetworkReply::NetworkError>::of(&QNetworkReply::error),
++        m_Request, &QNetworkReply::errorOccurred,
+         [this](QNetworkReply::NetworkError err) {
+           ui->progressBar->setValue(0);
+           ui->progressText->setText(tr("Network error:\n%1").arg(m_Request->errorString()));
+--- a/qrenderdoc/Windows/Dialogs/VirtualFileDialog.cpp
++++ b/qrenderdoc/Windows/Dialogs/VirtualFileDialog.cpp
+@@ -27,7 +27,7 @@
+ #include <QKeyEvent>
+ #include <QPainter>
+ #include <QPushButton>
+-#include <QRegExp>
++#include <QRegularExpression>
+ #include <QSortFilterProxyModel>
+ #include "Code/ReplayManager.h"
+ #include "Code/Resources.h"
+@@ -794,8 +794,7 @@
+ 
+   QString text = ui->filename->text();
+ 
+-  QRegExp re(text);
+-  re.setPatternSyntax(QRegExp::Wildcard);
++  QRegularExpression re(QRegularExpression::wildcardToRegularExpression(text));
+ 
+   int fileCount = m_FileProxy->rowCount(curDir);
+   int matches = 0, dirmatches = 0;
+@@ -809,7 +808,7 @@
+ 
+     QString filename = m_FileProxy->data(file, RemoteFileModel::FileNameRole).toString();
+ 
+-    if(re.exactMatch(filename))
++    if(re.match(filename).hasMatch())
+     {
+       idx = file;
+       dirmatches += isDir ? 1 : 0;
+@@ -846,7 +845,7 @@
+     fileNotFound(text);
+   }
+ 
+-  m_FileProxy->setFilterRegExp(re);
++  m_FileProxy->setFilterRegularExpression(re);
+   m_FileProxy->refresh();
+ }
+ 
+@@ -867,7 +866,7 @@
+   }
+ 
+   // simulate enter being pressed
+-  QKeyEvent fakeEvent(QEvent::KeyPress, Qt::Key_Return, 0);
++  QKeyEvent fakeEvent(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+   on_filename_keyPress(&fakeEvent);
+ }
+ 
+--- a/qrenderdoc/Windows/EventBrowser.cpp
++++ b/qrenderdoc/Windows/EventBrowser.cpp
+@@ -1645,7 +1645,7 @@
+     int off = name.indexOf(QLatin1Char('<'));
+     while(off >= 0 && off + 4 < name.size())
+     {
+-      if(name[off + 1] == QLatin1Char('/') || name.midRef(off, 5) == lit("<span"))
++      if(name[off + 1] == QLatin1Char('/') || QStringView(name).mid(off, 5) == lit("<span"))
+       {
+         int end = name.indexOf(QLatin1Char('>'), off);
+         name.remove(off, end - off + 1);
+@@ -2672,7 +2672,7 @@
+       // split by whitespace)
+       QStringList flagStrings;
+       for(int i = 2; i < tokens.count(); i++)
+-        flagStrings.append(tokens[i].text.split(QLatin1Char('|'), QString::KeepEmptyParts));
++        flagStrings.append(tokens[i].text.split(QLatin1Char('|'), Qt::KeepEmptyParts));
+ 
+       // if we have an empty string in the list somewhere that means the | list was broken
+       if(flagStrings.contains(QString()))
+@@ -3744,7 +3744,7 @@
+ {
+   QStylePainter p(this);
+   QStyleOptionFrame opt;
+-  opt.init(this);
++  opt.initFrom(this);
+   p.drawPrimitive(QStyle::PE_PanelTipLabel, opt);
+   p.end();
+ 
+@@ -3758,7 +3758,7 @@
+ {
+   QStyleHintReturnMask frameMask;
+   QStyleOption option;
+-  option.init(this);
++  option.initFrom(this);
+   if(style()->styleHint(QStyle::SH_ToolTip_Mask, &option, this, &frameMask))
+     setMask(frameMask.region);
+ 
+@@ -3849,7 +3849,6 @@
+   {
+     QHBoxLayout *box = new QHBoxLayout(ui->breadcrumbStrip);
+     box->setContentsMargins(QMargins(0, 0, 0, 0));
+-    box->setMargin(0);
+     box->setSpacing(0);
+     m_Breadcrumbs = new MarkerBreadcrumbs(m_Ctx, this, this);
+     box->addWidget(m_Breadcrumbs);
+@@ -4729,7 +4728,7 @@
+     {
+       // stop the timer, we'll manually fire it instantly
+       m_FilterSettings.Timeout->stop();
+-      m_FilterSettings.Timeout->timeout({});
++      QMetaObject::invokeMethod(m_FilterSettings.Timeout, "timeout", Qt::DirectConnection);
+     }
+ 
+     if(e->key() == Qt::Key_Down)
+@@ -5490,7 +5489,7 @@
+ 
+   for(int i = 0, rowCount = idx.model()->rowCount(idx); i < rowCount; i++)
+   {
+-    GetMaxNameLength(maxNameLength, indent + 1, firstchild, idx.child(i, COL_NAME));
++    GetMaxNameLength(maxNameLength, indent + 1, firstchild, idx.model()->index(i, COL_NAME, idx));
+     firstchild = false;
+   }
+ }
+@@ -5528,7 +5527,7 @@
+ 
+   for(int i = 0, rowCount = idx.model()->rowCount(idx); i < rowCount; i++)
+   {
+-    ExportAction(writer, maxNameLength, indent + 1, firstchild, idx.child(i, COL_NAME));
++    ExportAction(writer, maxNameLength, indent + 1, firstchild, idx.model()->index(i, COL_NAME, idx));
+     firstchild = false;
+   }
+ }
+--- a/qrenderdoc/Windows/LogView.cpp
++++ b/qrenderdoc/Windows/LogView.cpp
+@@ -74,7 +74,7 @@
+   Qt::ItemFlags flags(const QModelIndex &index) const override
+   {
+     if(!index.isValid())
+-      return 0;
++      return Qt::NoItemFlags;
+ 
+     return QAbstractItemModel::flags(index);
+   }
+--- a/qrenderdoc/Windows/MainWindow.cpp
++++ b/qrenderdoc/Windows/MainWindow.cpp
+@@ -35,6 +35,7 @@
+ #include <QProgressBar>
+ #include <QProgressDialog>
+ #include <QShortcut>
++#include <QStandardPaths>
+ #include <QToolButton>
+ #include <QToolTip>
+ #include "Code/QRDUtils.h"
+@@ -82,7 +83,7 @@
+ 
+   // connect up error and finished slots on *this* thread, and in the lambda emit signals to
+   // cross-thread back onto the UI thread.
+-  QObject::connect(req, OverloadedSlot<QNetworkReply::NetworkError>::of(&QNetworkReply::error),
++  QObject::connect(req, &QNetworkReply::errorOccurred,
+                    [this, req](QNetworkReply::NetworkError) {
+                      emit requestFailed(req->url(), req->errorString());
+                    });
+@@ -658,7 +659,7 @@
+ 
+   QVBoxLayout l;
+   l.addWidget(replayOptions);
+-  l.setMargin(3);
++  l.setContentsMargins(3, 3, 3, 3);
+   l.setSizeConstraint(QLayout::SetFixedSize);
+ 
+   openWithOptions->setLayout(&l);
+--- a/qrenderdoc/Windows/PerformanceCounterViewer.cpp
++++ b/qrenderdoc/Windows/PerformanceCounterViewer.cpp
+@@ -122,7 +122,7 @@
+   Qt::ItemFlags flags(const QModelIndex &index) const override
+   {
+     if(!index.isValid())
+-      return 0;
++      return Qt::NoItemFlags;
+ 
+     return QAbstractItemModel::flags(index);
+   }
+@@ -136,7 +136,7 @@
+ 
+       const CounterDescription &cd = m_Descriptions[section - 1];
+ 
+-      QString unit = QString::null;
++      QString unit = QString();
+       switch(cd.unit)
+       {
+         case CounterUnit::Bytes: unit = lit("bytes"); break;
+@@ -272,7 +272,8 @@
+ 
+   bool lessThan(const QModelIndex &left, const QModelIndex &right) const override
+   {
+-    return sourceModel()->data(left, SortDataRole) < sourceModel()->data(right, SortDataRole);
++    return QVariant::compare(sourceModel()->data(left, SortDataRole),
++                            sourceModel()->data(right, SortDataRole)) == QPartialOrdering::Less;
+   }
+ 
+ private:
+--- a/qrenderdoc/Windows/PipelineState/GLPipelineStateViewer.cpp
++++ b/qrenderdoc/Windows/PipelineState/GLPipelineStateViewer.cpp
+@@ -3939,7 +3939,7 @@
+                              {
+                                  tr("Read Buffer"),
+                              },
+-                             {fb.readFBO.readBuffer});
++                             {QVariant(fb.readFBO.readBuffer)});
+   }
+ }
+ 
+--- a/qrenderdoc/Windows/PipelineState/PipelineStateViewer.cpp
++++ b/qrenderdoc/Windows/PipelineState/PipelineStateViewer.cpp
+@@ -162,7 +162,7 @@
+ {
+   QStylePainter p(this);
+   QStyleOptionFrame opt;
+-  opt.init(this);
++  opt.initFrom(this);
+   p.drawPrimitive(QStyle::PE_PanelTipLabel, opt);
+   p.end();
+ 
+@@ -173,7 +173,7 @@
+ {
+   QStyleHintReturnMask frameMask;
+   QStyleOption option;
+-  option.init(this);
++  option.initFrom(this);
+   if(style()->styleHint(QStyle::SH_ToolTip_Mask, &option, this, &frameMask))
+     setMask(frameMask.region);
+ 
+--- a/qrenderdoc/Windows/PixelHistoryView.cpp
++++ b/qrenderdoc/Windows/PixelHistoryView.cpp
+@@ -148,7 +148,7 @@
+   Qt::ItemFlags flags(const QModelIndex &index) const override
+   {
+     if(!index.isValid())
+-      return 0;
++      return Qt::NoItemFlags;
+ 
+     return QAbstractItemModel::flags(index);
+   }
+@@ -740,7 +740,7 @@
+     m_Ctx.GetTimelineBar()->HighlightHistory(ResourceId(), {});
+ }
+ 
+-void PixelHistoryView::enterEvent(QEvent *event)
++void PixelHistoryView::enterEvent(QEnterEvent *event)
+ {
+   enableTimelineHighlight();
+ }
+--- a/qrenderdoc/Windows/PixelHistoryView.h
++++ b/qrenderdoc/Windows/PixelHistoryView.h
+@@ -60,7 +60,7 @@
+   void on_events_doubleClicked(const QModelIndex &index);
+ 
+ protected:
+-  void enterEvent(QEvent *event) override;
++  void enterEvent(QEnterEvent *event) override;
+   void leaveEvent(QEvent *event) override;
+ 
+ private:
+--- a/qrenderdoc/Windows/PythonShell.cpp
++++ b/qrenderdoc/Windows/PythonShell.cpp
+@@ -74,7 +74,6 @@
+   layout()->addWidget(m_Warning);
+   layout()->addWidget(m_Scintilla);
+   layout()->setSpacing(0);
+-  layout()->setMargin(0);
+   layout()->setContentsMargins(0, 0, 0, 0);
+ 
+   setTitle(QString());
+@@ -293,7 +292,7 @@
+        e->key() != Qt::Key_Down)
+       return;
+     ui->lineInput->setFocus(Qt::OtherFocusReason);
+-    QApplication::postEvent(ui->lineInput, new QKeyEvent(*e));
++    QApplication::postEvent(ui->lineInput, e->clone());
+   });
+ 
+   m_ToolTip = new RDToolTip(this);
+--- a/qrenderdoc/Windows/ResourceInspector.cpp
++++ b/qrenderdoc/Windows/ResourceInspector.cpp
+@@ -74,7 +74,7 @@
+   Qt::ItemFlags flags(const QModelIndex &index) const override
+   {
+     if(!index.isValid())
+-      return 0;
++      return Qt::NoItemFlags;
+ 
+     return QAbstractItemModel::flags(index);
+   }
+@@ -464,7 +464,7 @@
+         if(current->GetChild(i) == next)
+         {
+           current = next;
+-          item = parent.child((int)i, 0);
++          item = ui->initChunks->model()->index((int)i, 0, parent);
+           break;
+         }
+       }
+@@ -746,7 +746,7 @@
+   RDDialog::show(&contextMenu, ui->resourceUsage->viewport()->mapToGlobal(pos));
+ }
+ 
+-void ResourceInspector::enterEvent(QEvent *event)
++void ResourceInspector::enterEvent(QEnterEvent *event)
+ {
+   HighlightUsage();
+ }
+--- a/qrenderdoc/Windows/ResourceInspector.h
++++ b/qrenderdoc/Windows/ResourceInspector.h
+@@ -112,7 +112,7 @@
+   void resourceUsage_SplitByMarker_toggled();
+ 
+ protected:
+-  void enterEvent(QEvent *event) override;
++  void enterEvent(QEnterEvent *event) override;
+   void showEvent(QShowEvent *event) override;
+ 
+ private:
+--- a/qrenderdoc/Windows/ShaderViewer.cpp
++++ b/qrenderdoc/Windows/ShaderViewer.cpp
+@@ -291,7 +291,7 @@
+ 
+     QVBoxLayout *framelayout = new QVBoxLayout(m_DisassemblyFrame);
+     framelayout->setSpacing(0);
+-    framelayout->setMargin(0);
++    framelayout->setContentsMargins(0, 0, 0, 0);
+     framelayout->addWidget(m_DisassemblyToolbar);
+     framelayout->addWidget(m_DisassemblyView);
+ 
+--- a/qrenderdoc/Windows/TextureViewer.cpp
++++ b/qrenderdoc/Windows/TextureViewer.cpp
+@@ -476,6 +476,8 @@
+ {
+   ui->setupUi(this);
+ 
++  m_CustomShaderTimer.start();
++
+   ui->render->SetContext(m_Ctx);
+   ui->pixelContext->SetContext(m_Ctx);
+ 
+@@ -705,7 +707,7 @@
+   delete ui;
+ }
+ 
+-void TextureViewer::enterEvent(QEvent *event)
++void TextureViewer::enterEvent(QEnterEvent *event)
+ {
+   HighlightUsage();
+ }
+@@ -984,7 +986,7 @@
+   {
+     QPalette Pal(palette());
+ 
+-    Pal.setColor(QPalette::Background, swatchColor);
++    Pal.setColor(QPalette::Window, swatchColor);
+ 
+     ui->pickSwatch->setAutoFillBackground(true);
+     ui->pickSwatch->setPalette(Pal);
+@@ -2639,13 +2641,13 @@
+ 
+ void TextureViewer::render_mouseWheel(QWheelEvent *e)
+ {
+-  QPoint cursorPos = e->pos();
++  QPoint cursorPos = e->position().toPoint();
+ 
+   setFitToWindow(false);
+ 
+   // scroll in logarithmic scale
+   double logScale = logf(m_TexDisplay.scale);
+-  logScale += e->delta() / 2500.0;
++  logScale += e->angleDelta().y() / 2500.0;
+   UI_SetScale((float)expf(logScale), cursorPos.x() * ui->render->devicePixelRatioF(),
+               cursorPos.y() * ui->render->devicePixelRatioF());
+ 
+@@ -3017,7 +3019,7 @@
+   {
+     QPalette Pal(palette());
+ 
+-    Pal.setColor(QPalette::Background, Qt::black);
++    Pal.setColor(QPalette::Window, Qt::black);
+ 
+     ui->pickSwatch->setAutoFillBackground(true);
+     ui->pickSwatch->setPalette(Pal);
+--- a/qrenderdoc/Windows/TextureViewer.h
++++ b/qrenderdoc/Windows/TextureViewer.h
+@@ -28,7 +28,7 @@
+ #include <QFrame>
+ #include <QMenu>
+ #include <QMouseEvent>
+-#include <QTime>
++#include <QElapsedTimer>
+ #include "Code/Interface/QRDInterface.h"
+ 
+ namespace Ui
+@@ -235,7 +235,7 @@
+   void channelsWidget_toggled(bool checked) { UI_UpdateChannels(); }
+   void channelsWidget_selected(int index) { UI_UpdateChannels(); }
+ protected:
+-  void enterEvent(QEvent *event) override;
++  void enterEvent(QEnterEvent *event) override;
+   void showEvent(QShowEvent *event) override;
+ 
+ private:
+@@ -373,7 +373,7 @@
+ 
+   rdcarray<DescriptorThumbUpdate> m_DescriptorThumbUpdates;
+ 
+-  QTime m_CustomShaderTimer;
++  QElapsedTimer m_CustomShaderTimer;
+   int m_CustomShaderWriteTime = 0;
+ 
+   QFileSystemWatcher *m_Watcher = NULL;
+--- a/qrenderdoc/Windows/TimelineBar.cpp
++++ b/qrenderdoc/Windows/TimelineBar.cpp
+@@ -428,7 +428,7 @@
+ 
+ void TimelineBar::wheelEvent(QWheelEvent *e)
+ {
+-  float mod = (1.0 + e->delta() / 2500.0f);
++  float mod = (1.0 + e->angleDelta().y() / 2500.0f);
+ 
+   qreal prevZoom = m_zoom;
+ 
+@@ -439,9 +439,9 @@
+   // adjust the pan so that it's still in bounds, and so the zoom acts centred on the mouse
+   qreal newPan = m_pan;
+ 
+-  newPan -= (e->x() - m_eidAxisRect.left());
++  newPan -= (e->position().x() - m_eidAxisRect.left());
+   newPan = newPan * zoomDelta;
+-  newPan += (e->x() - m_eidAxisRect.left());
++  newPan += (e->position().x() - m_eidAxisRect.left());
+ 
+   m_pan = qBound(-m_dataArea.width() * (m_zoom - 1.0), newPan, 0.0);
+ 
+--- a/renderdoc/api/replay/rdcarray.h
++++ b/renderdoc/api/replay/rdcarray.h
+@@ -841,6 +841,7 @@
+     return *this;
+   }
+ 
++#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+   rdcarray(const QVector<T> &in)
+   {
+     elems = NULL;
+@@ -865,6 +866,7 @@
+     return *this;
+   }
+ #endif
++#endif
+ };
+ 
+ // fixed size array, wrapped to be more python-friendly (mapped to an N-tuple)
+--- a/renderdoc/api/replay/rdcstr.h
++++ b/renderdoc/api/replay/rdcstr.h
+@@ -945,6 +945,11 @@
+ {
+   return rdcstr(left) += right;
+ }
++
++inline QString &operator+=(QString &left, const rdcstr &right)
++{
++  return left += QString(right);
++}
+ #endif
+ 
+ // this class generally should not be used directly. You almost always want rdcstr (or rarely
+@@ -1171,6 +1176,18 @@
+ #endif
+ };
+ 
++#if defined(RENDERDOC_QT_COMPAT)
++inline rdcstr operator+(const rdcinflexiblestr &left, const rdcstr &right)
++{
++  return rdcstr(left) += right;
++}
++
++inline QString &operator+=(QString &left, const rdcinflexiblestr &right)
++{
++  return left += QString(right);
++}
++#endif
++
+ // add a std::hash overload so rdcstr can be used in hashmaps
+ #ifdef RENDERDOC_EXPORTS
+ 

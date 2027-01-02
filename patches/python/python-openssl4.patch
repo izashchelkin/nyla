@@ -1,0 +1,33 @@
+--- a/Modules/_ssl.c
++++ b/Modules/_ssl.c
+@@ -136,6 +136,21 @@
+ #error Unsupported OpenSSL version
+ #endif
+ 
++#if OPENSSL_VERSION_MAJOR >= 4
++#  ifndef OPENSSL_NO_SSL3_METHOD
++#    define OPENSSL_NO_SSL3_METHOD
++#  endif
++#  ifndef OPENSSL_NO_TLS1_METHOD
++#    define OPENSSL_NO_TLS1_METHOD
++#  endif
++#  ifndef OPENSSL_NO_TLS1_1_METHOD
++#    define OPENSSL_NO_TLS1_1_METHOD
++#  endif
++#  ifndef OPENSSL_NO_TLS1_2_METHOD
++#    define OPENSSL_NO_TLS1_2_METHOD
++#  endif
++#endif
++
+ /* OpenSSL API 1.1.0+ does not include version methods */
+ #ifndef OPENSSL_NO_SSL3_METHOD
+ extern const SSL_METHOD *SSLv3_method(void);
+@@ -3197,7 +3212,7 @@
+     }
+ 
+     switch(proto_version) {
+-#if defined(SSL3_VERSION) && !defined(OPENSSL_NO_SSL3)
++#if defined(SSL3_VERSION) && !defined(OPENSSL_NO_SSL3) && !defined(OPENSSL_NO_SSL3_METHOD)
+     case PY_SSL_VERSION_SSL3:
+         PY_SSL_DEPRECATED("ssl.PROTOCOL_SSLv3 is deprecated", 2, NULL);
+         method = SSLv3_method();

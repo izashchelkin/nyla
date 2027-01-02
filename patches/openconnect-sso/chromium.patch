@@ -1,0 +1,661 @@
+diff -ruN a/openconnect_sso/browser/browser.py b/openconnect_sso/browser/browser.py
+--- a/openconnect_sso/browser/browser.py	2026-12-11 19:04:04.249200381 +0100
++++ b/openconnect_sso/browser/browser.py	2026-12-11 19:06:02.505117798 +0100
+@@ -1,8 +1,16 @@
+ import asyncio
++import fcntl
++import json
++import os
++import re
++import shutil
++import signal
++from pathlib import Path
+ 
+ import structlog
++import xdg.BaseDirectory
+ 
+-from . import webengine_process as web
++from .. import config
+ from ..config import DisplayMode
+ 
+ logger = structlog.get_logger()
+@@ -10,75 +18,247 @@
+ 
+ class Browser:
+     def __init__(self, proxy=None, display_mode=DisplayMode.SHOWN):
+-        self.browser_proc = None
+-        self.updater = None
++        self.proxy = proxy
++        self.display_mode = display_mode
++        self.pid = None
++        self.commands = None
++        self.events = None
++        self.session = None
+         self.running = False
+-        self._urls = asyncio.Queue()
+         self.url = None
+         self.cookies = {}
+-        self.loop = asyncio.get_event_loop()
+-        self.proxy = proxy
+-        self.display_mode = display_mode
++        self._next_id = 0
++        self._pending = {}
++        self._urls = asyncio.Queue()
++        self._listener = None
+ 
+     async def spawn(self):
+-        self.browser_proc = web.Process(self.proxy, self.display_mode)
+-        self.browser_proc.start()
++        chromium = next(
++            (
++                shutil.which(name)
++                for name in ("chromium", "chromium-browser", "google-chrome")
++                if shutil.which(name)
++            ),
++            None,
++        )
++        if not chromium:
++            raise RuntimeError("chromium not found")
++
++        profile = Path(xdg.BaseDirectory.save_data_path(config.APP_NAME)) / "chromium"
++        argv = [
++            chromium,
++            "--remote-debugging-pipe",
++            f"--user-data-dir={profile}",
++            "--no-first-run",
++            "--no-default-browser-check",
++            "--disable-sync",
++        ]
++        if self.proxy:
++            argv.append(f"--proxy-server={self.proxy}")
++        if self.display_mode == DisplayMode.HIDDEN:
++            argv += ["--headless=new", "about:blank"]
++        else:
++            argv.append("--app=about:blank")
++
++        commands_read, commands_write = os.pipe()
++        events_read, events_write = os.pipe()
++        child_commands = fcntl.fcntl(commands_read, fcntl.F_DUPFD_CLOEXEC, 10)
++        child_events = fcntl.fcntl(events_write, fcntl.F_DUPFD_CLOEXEC, 10)
++        os.close(commands_read)
++        os.close(events_write)
++
++        self.pid = os.posix_spawn(
++            chromium,
++            argv,
++            os.environ,
++            file_actions=[
++                (os.POSIX_SPAWN_DUP2, child_commands, 3),
++                (os.POSIX_SPAWN_DUP2, child_events, 4),
++                (os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0),
++            ],
++        )
++        os.close(child_commands)
++        os.close(child_events)
++        logger.debug("Started chromium", pid=self.pid, argv=argv)
++
++        self.commands = commands_write
++        self.events = asyncio.StreamReader(limit=64 * 1024 * 1024)
++        protocol = asyncio.StreamReaderProtocol(self.events)
++        await asyncio.get_running_loop().connect_read_pipe(
++            lambda: protocol, os.fdopen(events_read, "rb", 0)
++        )
+         self.running = True
++        self._listener = asyncio.ensure_future(self._listen())
+ 
+-        self.updater = asyncio.ensure_future(self._update_status())
++        target = None
++        for _ in range(100):
++            targets = await self.send("Target.getTargets", {}, False)
++            target = next(
++                (t for t in targets["targetInfos"] if t["type"] == "page"), None
++            )
++            if target:
++                break
++            await asyncio.sleep(0.1)
++        if not target:
++            raise RuntimeError("chromium opened no page")
++
++        attached = await self.send(
++            "Target.attachToTarget",
++            {"targetId": target["targetId"], "flatten": True},
++            False,
++        )
++        self.session = attached["sessionId"]
++        await self.send("Page.enable", {}, True)
+ 
+-        def stop(_task):
+-            self.running = False
+-
+-        asyncio.ensure_future(self.browser_proc.wait()).add_done_callback(stop)
++    async def send(self, method, params, in_session):
++        if not self.running:
++            raise Terminated()
+ 
+-    async def _update_status(self):
+-        while self.running:
+-            logger.debug("Waiting for message from browser process")
++        self._next_id += 1
++        message = {"id": self._next_id, "method": method, "params": params}
++        if in_session:
++            message["sessionId"] = self.session
++        future = asyncio.get_running_loop().create_future()
++        self._pending[self._next_id] = future
++        data = json.dumps(message).encode() + b"\0"
++        while data:
++            data = data[os.write(self.commands, data) :]
++        return await future
+ 
++    async def _listen(self):
++        while True:
+             try:
+-                state = await self.browser_proc.get_state_async()
+-            except EOFError:
+-                if self.running:
+-                    logger.warn("Connection terminated with browser")
+-                    self.running = False
+-                else:
+-                    logger.info("Browser exited")
+-                await self._urls.put(None)
+-                return
+-            logger.debug("Message received from browser", message=state)
+-
+-            if isinstance(state, web.Url):
+-                await self._urls.put(state.url)
+-            elif isinstance(state, web.SetCookie):
+-                self.cookies[state.name] = state.value
+-            else:
+-                logger.error("Message unrecognized", message=state)
++                data = await self.events.readuntil(b"\0")
++            except (asyncio.IncompleteReadError, ConnectionError):
++                break
++
++            message = json.loads(data[:-1])
++            if "id" in message:
++                future = self._pending.pop(message["id"], None)
++                if future and not future.done():
++                    if "error" in message:
++                        future.set_exception(RuntimeError(message["error"]))
++                    else:
++                        future.set_result(message.get("result", {}))
++                continue
++
++            method = message.get("method")
++            params = message.get("params", {})
++            if method == "Target.detachedFromTarget" and params.get("sessionId") == self.session:
++                break
++
++            if (
++                method == "Page.frameNavigated"
++                and message.get("sessionId") == self.session
++                and not params["frame"].get("parentId")
++            ):
++                await self._urls.put(params["frame"]["url"])
++
++        if self.running:
++            logger.info("Browser exited")
++        self.running = False
++        for future in self._pending.values():
++            if not future.done():
++                future.set_exception(Terminated())
++        self._pending.clear()
++        await self._urls.put(None)
++
++    async def _inject(self, source):
++        await self.send(
++            "Page.addScriptToEvaluateOnNewDocument",
++            {"source": source, "worldName": config.APP_NAME},
++            True,
++        )
+ 
+     async def authenticate_at(self, url, credentials):
+         assert self.running
+-        self.browser_proc.authenticate_at(url, credentials)
++        await self._inject((Path(__file__).parent / "user.js").read_text())
++
++        if credentials:
++            logger.info("Initiating autologin")
++            for url_pattern, rules in config.load().auto_fill_rules.items():
++                pattern = json.dumps(
++                    "^" + ".*".join(re.escape(part) for part in url_pattern.split("*")) + "$"
++                )
++                await self._inject(
++                    f"""
++if (new RegExp({pattern}).test(location.href)) {{
++    (function autoFill() {{
++        {get_selectors(rules, credentials)}
++        setTimeout(autoFill, 1000);
++    }})();
++}}
++"""
++                )
++
++        await self.send("Page.navigate", {"url": url}, True)
+ 
+     async def page_loaded(self):
+         rv = await self._urls.get()
+-        if not self.running:
++        if not self.running or rv is None:
+             raise Terminated()
+         self.url = rv
+ 
++    async def cookie(self, name):
++        for _ in range(50):
++            result = await self.send("Storage.getCookies", {}, False)
++            for cookie in result["cookies"]:
++                self.cookies[cookie["name"]] = cookie["value"]
++            if name in self.cookies:
++                return self.cookies[name]
++            await asyncio.sleep(0.2)
++        raise KeyError(name)
++
+     async def __aenter__(self):
+         await self.spawn()
+         return self
+ 
+     async def __aexit__(self, exc_type, exc_val, exc_tb):
++        if self.running:
++            try:
++                await asyncio.wait_for(self.send("Browser.close", {}, False), 5)
++            except (Terminated, RuntimeError, asyncio.TimeoutError):
++                pass
++
++        loop = asyncio.get_running_loop()
++        waiter = loop.run_in_executor(None, os.waitpid, self.pid, 0)
+         try:
+-            self.running = False
+-            self.browser_proc.terminate()
+-        except ProcessLookupError:
+-            # already stopped
+-            pass
+-        await self.browser_proc.wait()
+-        await self.updater
++            await asyncio.wait_for(asyncio.shield(waiter), 5)
++        except asyncio.TimeoutError:
++            os.kill(self.pid, signal.SIGKILL)
++            await waiter
++
++        os.close(self.commands)
++        if self._listener:
++            await self._listener
+ 
+ 
+ class Terminated(Exception):
+     pass
++
++
++def get_selectors(rules, credentials):
++    statements = []
++    for rule in rules:
++        selector = json.dumps(rule.selector)
++        if rule.action == "stop":
++            statements.append(
++                f"""var elem = document.querySelector({selector}); if (elem) {{ return; }}"""
++            )
++        elif rule.fill:
++            value = json.dumps(getattr(credentials, rule.fill, None))
++            if value:
++                statements.append(
++                    f"""var elem = document.querySelector({selector}); if (elem) {{ elem.dispatchEvent(new Event("focus")); elem.value = {value}; elem.dispatchEvent(new Event("blur")); }}"""
++                )
++            else:
++                logger.warning(
++                    "Credential info not available",
++                    type=rule.fill,
++                    possibilities=dir(credentials),
++                )
++        elif rule.action == "click":
++            statements.append(
++                f"""var elem = document.querySelector({selector}); if (elem) {{ elem.dispatchEvent(new Event("focus")); elem.click(); }}"""
++            )
++    return "\n".join(statements)
+Binary files a/openconnect_sso/browser/__pycache__/browser.cpython-314.pyc and b/openconnect_sso/browser/__pycache__/browser.cpython-314.pyc differ
+Binary files a/openconnect_sso/browser/__pycache__/__init__.cpython-314.pyc and b/openconnect_sso/browser/__pycache__/__init__.cpython-314.pyc differ
+diff -ruN a/openconnect_sso/browser/webengine_process.py b/openconnect_sso/browser/webengine_process.py
+--- a/openconnect_sso/browser/webengine_process.py	2026-12-11 19:04:04.249222332 +0100
++++ b/openconnect_sso/browser/webengine_process.py	1970-01-01 01:00:00.000000000 +0100
+@@ -1,321 +0,0 @@
+-import asyncio
+-import json
+-import multiprocessing
+-import signal
+-import sys
+-from urllib.parse import urlparse
+-
+-import attr
+-
+-try:
+-    from importlib.resources import files
+-except ImportError:
+-    # Fallback for Python < 3.9
+-    import pkg_resources
+-
+-    def files(package):
+-        class FilePath:
+-            def __init__(self, pkg, path):
+-                self.pkg = pkg
+-                self.path = path
+-
+-            def __truediv__(self, other):
+-                return FilePath(self.pkg, self.path + "/" + other)
+-
+-            def read_text(self):
+-                return pkg_resources.resource_string(self.pkg, self.path).decode(
+-                    "utf-8"
+-                )
+-
+-        return FilePath(package, "")
+-
+-
+-import structlog
+-
+-from PyQt6.QtCore import QUrl, QTimer, pyqtSlot, Qt
+-from PyQt6.QtNetwork import QNetworkCookie, QNetworkProxy
+-from PyQt6.QtWebEngineCore import QWebEngineScript, QWebEngineProfile, QWebEnginePage
+-from PyQt6.QtWebEngineWidgets import QWebEngineView
+-from PyQt6.QtWidgets import QApplication, QWidget, QSizePolicy, QVBoxLayout
+-
+-from openconnect_sso import config
+-
+-
+-app = None
+-profile = None
+-logger = structlog.get_logger("webengine")
+-
+-
+-@attr.s
+-class Url:
+-    url = attr.ib()
+-
+-
+-@attr.s
+-class Credentials:
+-    credentials = attr.ib()
+-
+-
+-@attr.s
+-class StartupInfo:
+-    url = attr.ib()
+-    credentials = attr.ib()
+-
+-
+-@attr.s
+-class SetCookie:
+-    name = attr.ib()
+-    value = attr.ib()
+-
+-
+-class Process(multiprocessing.Process):
+-    def __init__(self, proxy, display_mode):
+-        super().__init__()
+-
+-        self._commands = multiprocessing.Queue()
+-        self._states = multiprocessing.Queue()
+-        self.proxy = proxy
+-        self.display_mode = display_mode
+-
+-    def authenticate_at(self, url, credentials):
+-        self._commands.put(StartupInfo(url, credentials))
+-
+-    async def get_state_async(self):
+-        while self.is_alive():
+-            try:
+-                return self._states.get_nowait()
+-            except multiprocessing.queues.Empty:
+-                await asyncio.sleep(0.01)
+-        if not self.is_alive():
+-            raise EOFError()
+-
+-    def run(self):
+-        # To work around funky GC conflicts with C++ code by ensuring QApplication terminates last
+-        global app
+-        global profile
+-
+-        signal.signal(signal.SIGTERM, on_sigterm)
+-        signal.signal(signal.SIGINT, signal.SIG_DFL)
+-
+-        cfg = config.load()
+-
+-        argv = sys.argv.copy()
+-        if self.display_mode == config.DisplayMode.HIDDEN:
+-            argv += ["-platform", "minimal"]
+-        else:
+-            # Add platform-specific Qt arguments for better X11/Wayland compatibility
+-            import os
+-
+-            # Set Qt platform plugin based on environment if not already set
+-            if not os.environ.get("QT_QPA_PLATFORM"):
+-                # For X11 environments, ensure we use the xcb platform
+-                if os.environ.get("DISPLAY"):
+-                    os.environ["QT_QPA_PLATFORM"] = "xcb"
+-                # For Wayland environments with fallback to X11
+-                elif os.environ.get("WAYLAND_DISPLAY"):
+-                    # Try Wayland first, but Qt will fallback to xcb if needed
+-                    if not os.environ.get("QT_QPA_PLATFORM"):
+-                        os.environ["QT_QPA_PLATFORM"] = "wayland;xcb"
+-
+-            # Set Qt scale factor mode for better high-DPI support
+-            if not os.environ.get("QT_SCALE_FACTOR_ROUNDING_POLICY"):
+-                os.environ["QT_SCALE_FACTOR_ROUNDING_POLICY"] = "PassThrough"
+-
+-        app = QApplication(argv)
+-
+-        # Configure WebEngine settings for better compatibility
+-        try:
+-            from PyQt6.QtWebEngineCore import QWebEngineSettings
+-
+-            # Disable hardware acceleration if GLX issues occur
+-            settings = QWebEngineSettings.globalSettings()
+-            settings.setAttribute(
+-                QWebEngineSettings.WebAttribute.Accelerated2dCanvasEnabled, False
+-            )
+-            settings.setAttribute(QWebEngineSettings.WebAttribute.WebGLEnabled, False)
+-        except ImportError:
+-            # Fallback if QWebEngineSettings is not available
+-            logger.warning(
+-                "Could not configure WebEngine settings - some graphics features may not work"
+-            )
+-        except Exception as e:
+-            logger.warning("Failed to configure WebEngine settings", error=str(e))
+-
+-        profile = QWebEngineProfile("openconnect-sso")
+-
+-        if self.proxy:
+-            parsed = urlparse(self.proxy)
+-            if parsed.scheme.startswith("socks5"):
+-                proxy_type = QNetworkProxy.ProxyType.Socks5Proxy
+-            elif parsed.scheme.startswith("http"):
+-                proxy_type = QNetworkProxy.ProxyType.HttpProxy
+-            else:
+-                raise ValueError("Unsupported proxy type", parsed.scheme)
+-            proxy = QNetworkProxy(proxy_type, parsed.hostname, parsed.port)
+-
+-            QNetworkProxy.setApplicationProxy(proxy)
+-
+-        # In order to make Python able to handle signals
+-        force_python_execution = QTimer()
+-        force_python_execution.start(200)
+-
+-        def ignore():
+-            pass
+-
+-        force_python_execution.timeout.connect(ignore)
+-        web = WebBrowser(cfg.auto_fill_rules, self._states.put, profile)
+-
+-        startup_info = self._commands.get()
+-        logger.info("Browser started", startup_info=startup_info)
+-
+-        logger.info("Loading page", url=startup_info.url)
+-
+-        web.authenticate_at(QUrl(startup_info.url), startup_info.credentials)
+-
+-        web.show()
+-        rc = app.exec()
+-
+-        logger.info("Exiting browser")
+-        return rc
+-
+-    async def wait(self):
+-        while self.is_alive():
+-            await asyncio.sleep(0.01)
+-        self.join()
+-
+-
+-def on_sigterm(signum, frame):
+-    logger.info("Terminate requested.")
+-    # Force flush cookieStore to disk. Without this hack the cookieStore may
+-    # not be synced at all if the browser lives only for a short amount of
+-    # time. Something is off with the call order of destructors as there is no
+-    # such issue in C++.
+-
+-    # See: https://github.com/qutebrowser/qutebrowser/commit/8d55d093f29008b268569cdec28b700a8c42d761
+-    cookie = QNetworkCookie()
+-    profile.cookieStore().deleteCookie(cookie)
+-
+-    # Give some time to actually save cookies
+-    exit_timer = QTimer(app)
+-    exit_timer.timeout.connect(QApplication.quit)
+-    exit_timer.start(1000)  # ms
+-
+-
+-class WebBrowser(QWebEngineView):
+-    def __init__(self, auto_fill_rules, on_update, profile):
+-        super().__init__()
+-        self._on_update = on_update
+-        self._auto_fill_rules = auto_fill_rules
+-        page = QWebEnginePage(profile, self)
+-        self.setPage(page)
+-        cookie_store = self.page().profile().cookieStore()
+-        cookie_store.cookieAdded.connect(self._on_cookie_added)
+-        self.page().loadFinished.connect(self._on_load_finished)
+-
+-    def createWindow(self, type):
+-        if type == QWebEnginePage.WebWindowType.WebDialog:
+-            self._popupWindow = WebPopupWindow(self.page().profile())
+-            return self._popupWindow.view()
+-
+-    def authenticate_at(self, url, credentials):
+-        script_source = (files(__package__) / "user.js").read_text()
+-        script = QWebEngineScript()
+-        script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+-        script.setWorldId(QWebEngineScript.ScriptWorldId.ApplicationWorld)
+-        script.setSourceCode(script_source)
+-        self.page().scripts().insert(script)
+-
+-        if credentials:
+-            logger.info("Initiating autologin", cred=credentials)
+-            for url_pattern, rules in self._auto_fill_rules.items():
+-                script = QWebEngineScript()
+-                script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+-                script.setWorldId(QWebEngineScript.ScriptWorldId.ApplicationWorld)
+-                script.setSourceCode(
+-                    f"""
+-// ==UserScript==
+-// @include {url_pattern}
+-// ==/UserScript==
+-
+-function autoFill() {{
+-    {get_selectors(rules, credentials)}
+-    setTimeout(autoFill, 1000);
+-}}
+-autoFill();
+-"""
+-                )
+-                self.page().scripts().insert(script)
+-
+-        self.load(QUrl(url))
+-
+-    def _on_cookie_added(self, cookie):
+-        logger.debug("Cookie set", name=to_str(cookie.name()))
+-        self._on_update(SetCookie(to_str(cookie.name()), to_str(cookie.value())))
+-
+-    def _on_load_finished(self, success):
+-        url = self.page().url().toString()
+-        logger.debug("Page loaded", url=url)
+-
+-        self._on_update(Url(url))
+-
+-
+-class WebPopupWindow(QWidget):
+-    def __init__(self, profile):
+-        super().__init__()
+-        self._view = QWebEngineView(self)
+-
+-        super().setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+-        super().setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Minimum)
+-
+-        layout = QVBoxLayout()
+-        super().setLayout(layout)
+-        layout.addWidget(self._view)
+-
+-        self._view.setPage(QWebEnginePage(profile, self._view))
+-
+-        self._view.titleChanged.connect(super().setWindowTitle)
+-        self._view.page().geometryChangeRequested.connect(
+-            self.handleGeometryChangeRequested
+-        )
+-        self._view.page().windowCloseRequested.connect(super().close)
+-
+-    def view(self):
+-        return self._view
+-
+-    @pyqtSlot("const QRect")
+-    def handleGeometryChangeRequested(self, newGeometry):
+-        self._view.setMinimumSize(newGeometry.width(), newGeometry.height())
+-        super().move(newGeometry.topLeft() - self._view.pos())
+-        super().resize(0, 0)
+-        super().show()
+-
+-
+-def to_str(qval):
+-    return bytes(qval).decode()
+-
+-
+-def get_selectors(rules, credentials):
+-    statements = []
+-    for rule in rules:
+-        selector = json.dumps(rule.selector)
+-        if rule.action == "stop":
+-            statements.append(
+-                f"""var elem = document.querySelector({selector}); if (elem) {{ return; }}"""
+-            )
+-        elif rule.fill:
+-            value = json.dumps(getattr(credentials, rule.fill, None))
+-            if value:
+-                statements.append(
+-                    f"""var elem = document.querySelector({selector}); if (elem) {{ elem.dispatchEvent(new Event("focus")); elem.value = {value}; elem.dispatchEvent(new Event("blur")); }}"""
+-                )
+-            else:
+-                logger.warning(
+-                    "Credential info not available",
+-                    type=rule.fill,
+-                    possibilities=dir(credentials),
+-                )
+-        elif rule.action == "click":
+-            statements.append(
+-                f"""var elem = document.querySelector({selector}); if (elem) {{ elem.dispatchEvent(new Event("focus")); elem.click(); }}"""
+-            )
+-    return "\n".join(statements)
+Binary files a/openconnect_sso/__pycache__/config.cpython-314.pyc and b/openconnect_sso/__pycache__/config.cpython-314.pyc differ
+Binary files a/openconnect_sso/__pycache__/__init__.cpython-314.pyc and b/openconnect_sso/__pycache__/__init__.cpython-314.pyc differ
+diff -ruN a/openconnect_sso/saml_authenticator.py b/openconnect_sso/saml_authenticator.py
+--- a/openconnect_sso/saml_authenticator.py	2026-12-11 19:04:04.249275622 +0100
++++ b/openconnect_sso/saml_authenticator.py	2026-12-11 19:05:25.856993042 +0100
+@@ -13,4 +13,4 @@
+             await browser.page_loaded()
+             log.debug("Browser loaded page", url=browser.url)
+ 
+-    return browser.cookies[auth_info.token_cookie_name]
++        return await browser.cookie(auth_info.token_cookie_name)
+diff -ruN a/pyproject.toml b/pyproject.toml
+--- a/pyproject.toml	2026-12-11 19:04:04.249373536 +0100
++++ b/pyproject.toml	2026-12-11 19:04:04.252603699 +0100
+@@ -24,8 +24,6 @@
+     "toml>=0.10",
+     "setuptools>40.0",
+     "PySocks>=1.7.1",
+-    "PyQt6>=6.3.0",
+-    "PyQt6-WebEngine>=6.3.0",
+     "pyotp>=2.7.0",
+ ]
+ 

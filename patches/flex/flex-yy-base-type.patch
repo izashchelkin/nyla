@@ -1,0 +1,43 @@
+From 8d41caca465f98245e8f27add5bdab4d0683ffd0 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Christoph=20Gr=C3=BCninger?= <foss@grueninger.de>
+Date: Sat, 7 Nov 2026 23:55:03 +0100
+Subject: [PATCH] fix(gen): choose table element types that hold large offsets
+
+yy_base holds offsets into yy_nxt and yy_chk, so its element type must
+be chosen from tblend + numecs + 1, not from the number of entries.
+With large scanners, such as doxygen's code.l, yy_base was emitted as
+flex_int16_t while holding values above 100000. C++ rejects that as a
+narrowing conversion. Likewise yy_accept holds indices into yy_acclist
+when REJECT is used.
+
+Found while testing flex master with Doxygen.
+---
+ src/gen.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/src/gen.c b/src/gen.c
+index 98e63e6436437320ff32d37e3bc4a4fa032fb89f..d3c57c0fc64a16411890377ba4a6cbecd4efd8e6 100644
+--- a/src/gen.c
++++ b/src/gen.c
+@@ -625,8 +625,10 @@ static void gentabs(void)
+ 		 */
+ 		++sz;
+ 
+-	/* Note that this table is alternately defined if ctrl.fulltbl */
+-	ptype = optimize_pack(sz);
++	/* Note that this table is alternately defined if ctrl.fulltbl.
++	 * With REJECT its values are indices into yy_acclist.
++	 */
++	ptype = optimize_pack(reject ? MAX(sz, (size_t) (numas + 2)) : sz);
+ 	outn ("m4_define([[M4_HOOK_NEED_ACCEPT]], 1)");
+ 	out_str ("m4_define([[M4_HOOK_ACCEPT_TYPE]], [[%s]])", ptype->name);
+ 	out_dec ("m4_define([[M4_HOOK_ACCEPT_SIZE]], [[%d]])", sz);
+@@ -731,7 +733,7 @@ static void gentabs(void)
+ 
+ 	/* Begin generating yy_base */
+ 	sz = total_states + 1;
+-	ptype = optimize_pack(sz);
++	ptype = optimize_pack(MAX(sz, (size_t) (tblend + numecs + 1)));
+ 	out_str ("m4_define([[M4_HOOK_BASE_TYPE]], [[%s]])", ptype->name);
+ 	out_dec ("m4_define([[M4_HOOK_BASE_SIZE]], [[%d]])", sz);
+ 	outn ("m4_define([[M4_HOOK_BASE_BODY]], [[m4_dnl");

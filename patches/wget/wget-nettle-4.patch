@@ -1,0 +1,36 @@
+From fd4487b629edea789fc22baac8a6b641e942bb49 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Tim=20R=C3=BChsen?= <tim.ruehsen@gmx.de>
+Date: Tue, 14 Jul 2026 23:12:55 +0200
+Subject: [PATCH] * src/http-ntlm.c: Compile with Nettle 4+
+
+---
+ src/http-ntlm.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/http-ntlm.c b/src/http-ntlm.c
+index df9603b0..cbe62964 100644
+--- a/src/http-ntlm.c
++++ b/src/http-ntlm.c
+@@ -48,6 +48,7 @@ as that of the covered work.  */
+ #ifdef HAVE_NETTLE
+ # include <nettle/md4.h>
+ # include <nettle/des.h>
++# include <nettle/version.h>
+ #else
+ # include <openssl/des.h>
+ # include <openssl/md4.h>
+@@ -322,7 +323,11 @@ mkhash(const char *password,
+ #ifdef HAVE_NETTLE
+     nettle_md4_init(&MD4);
+     nettle_md4_update(&MD4, (unsigned) (2 * len), pw4);
++#if NETTLE_VERSION_MAJOR >= 4
++    nettle_md4_digest(&MD4, ntbuffer);
++#else
+     nettle_md4_digest(&MD4, MD4_DIGEST_SIZE, ntbuffer);
++#endif
+ #else
+     /* create NT hashed password */
+     MD4_Init(&MD4);
+-- 
+GitLab
+

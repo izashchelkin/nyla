@@ -1,0 +1,43 @@
+PCI/portdrv: No hotplug service on the GPU root port of the XMG APEX L23
+
+The BIOS marks the port of the soldered GPU as hotplug capable. With pciehp on
+it the wake-up from suspend hangs once the GPU has lost power.
+
+--- a/drivers/pci/pcie/portdrv.c
++++ b/drivers/pci/pcie/portdrv.c
+@@ -205,6 +205,22 @@
+ 	return 0;
+ }
+ 
++static const struct dmi_system_id no_hotplug_dmi_table[] = {
++	{
++		.matches = {
++			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "SchenkerTechnologiesGmbH"),
++			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "XMG APEX (L23)"),
++		},
++	},
++	{}
++};
++
++static bool pcie_port_no_hotplug(struct pci_dev *dev)
++{
++	return dev->vendor == PCI_VENDOR_ID_AMD && dev->device == 0x14ed &&
++	       dmi_check_system(no_hotplug_dmi_table);
++}
++
+ /**
+  * get_port_device_capability - discover capabilities of a PCI Express port
+  * @dev: PCI Express port to examine
+@@ -220,7 +236,11 @@
+ 	struct pci_host_bridge *host = pci_find_host_bridge(dev->bus);
+ 	int services = 0;
+ 
+-	if (dev->is_pciehp &&
++	if (dev->is_pciehp && pcie_port_no_hotplug(dev)) {
++		pci_info(dev, "built-in GPU, not using hotplug\n");
++		pcie_capability_clear_word(dev, PCI_EXP_SLTCTL,
++			PCI_EXP_SLTCTL_CCIE | PCI_EXP_SLTCTL_HPIE);
++	} else if (dev->is_pciehp &&
+ 	    (pci_pcie_type(dev) == PCI_EXP_TYPE_ROOT_PORT ||
+ 	     pci_pcie_type(dev) == PCI_EXP_TYPE_DOWNSTREAM) &&
+ 	    (pcie_ports_native || host->native_pcie_hotplug)) {

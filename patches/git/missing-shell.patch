@@ -1,0 +1,11 @@
+--- a/run-command.c
++++ b/run-command.c
+@@ -280,6 +280,8 @@
+ 	return xstrdup(SHELL_PATH);
+ #else
+ 	char *p = locate_in_PATH("sh");
++	if (!p)
++		die("cannot find 'sh' in PATH, it is needed to run this command");
+ 	convert_slashes(p);
+ 	return p;
+ #endif
